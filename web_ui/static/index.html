@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Công cụ Kiểm toán Bảo mật BTLE, Bóc tách Gói tin &amp; Air WIDS</title>
+  <link rel="stylesheet" href="/static/style.css?v=6" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Công cụ Kiểm toán Bảo mật BTLE, Bóc tách Gói tin &amp; Giám sát Air WIDS</h1>
+      <p class="subtitle">Chạy trực tiếp trên Bluetooth Laptop (Bleak / WinRT) &bull; Giải mã Advertisement &bull; GATT Tương tác &amp; Diff &bull; Air WIDS &amp; MCP Server</p>
+    </div>
+    <div class="header-badges">
+      <span id="badge-hw" class="pill pill-safe">BLUETOOTH LAPTOP (BLEAK)</span>
+      <span id="badge-gatt" class="pill pill-muted">GATT: CHƯA KẾT NỐI</span>
+      <span id="badge-wids" class="pill pill-muted">AIR WIDS: TẮT</span>
+      <button id="btn-open-hex" class="btn btn-sm btn-secondary">Giải mã Hex</button>
+      <button id="btn-windows-bonded" class="btn btn-sm btn-secondary">Thiết bị Đã Ghép đôi</button>
+      <a href="/api/report/export" class="btn btn-sm btn-primary" target="_blank">HTML</a>
+      <a href="/api/export/markdown" class="btn btn-sm btn-secondary" target="_blank">Markdown</a>
+      <a href="/api/export/json" class="btn btn-sm btn-secondary" target="_blank">JSON</a>
+      <a href="/api/export/devices.csv" class="btn btn-sm btn-secondary" target="_blank">CSV</a>
+    </div>
+  </header>
+
+  <nav class="main-nav">
+    <button id="nav-scanner" class="nav-tab active">1. Quét &amp; Bóc tách Gói tin</button>
+    <button id="nav-gatt" class="nav-tab">2. Khám phá GATT &amp; Kiểm toán</button>
+    <button id="nav-wids" class="nav-tab">3. Giám sát Air WIDS &amp; Radar 2.4 GHz</button>
+  </nav>
+
+  <!-- TAB 1: QUÉT & BÓC TÁCH GÓI TIN -->
+  <main id="tab-scanner" class="split-grid">
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Thiết bị BLE Xung quanh (<span id="scan-count">0</span>)</h2>
+        <div class="action-bar">
+          <select id="scan-duration" class="input-sm">
+            <option value="3">Quét 3 giây</option>
+            <option value="5" selected>Quét 5 giây</option>
+            <option value="8">Quét 8 giây</option>
+          </select>
+          <select id="scan-mode" class="input-sm">
+            <option value="active" selected>Chủ động (ADV + SCAN_RSP)</option>
+            <option value="passive">Thụ động (Chỉ ADV)</option>
+          </select>
+          <button id="btn-scan" class="btn btn-primary">Quét Sóng 2.4 GHz</button>
+          <button id="btn-import-json" class="btn btn-secondary">Nạp JSON CLI</button>
+          <input id="file-import-json" type="file" accept=".json" class="hidden" />
+        </div>
+      </div>
+
+      <div id="scan-banner" class="status-banner">
+        Bấm "Quét Sóng 2.4 GHz" để bắt và giải phẫu các gói quảng bá BLE thật xung quanh Laptop.
+      </div>
+
+      <div class="filter-row">
+        <input id="scan-search" type="text" class="input-text" placeholder="Lọc theo tên, MAC, hãng sản xuất, UUID..." />
+        <select id="scan-filter" class="input-sm">
+          <option value="all">Tất cả thiết bị</option>
+          <option value="connectable_near">Kết nối được &amp; Ở gần (&gt;= -68 dBm)</option>
+          <option value="connectable">Kết nối được (Sẵn sàng GATT)</option>
+          <option value="named">Chỉ thiết bị có tên</option>
+          <option value="tracker">Thiết bị Theo dõi (FindMy/Tile)</option>
+          <option value="high_privacy">Phơi nhiễm Riêng tư Cao</option>
+        </select>
+      </div>
+
+      <div id="scan-device-list" class="scroll-box tall empty-state">
+        Chưa có dữ liệu quét nào.
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Bóc tách Gói Quảng bá (Dissector)</h2>
+        <div id="dissect-actions" class="action-bar">
+          <button id="btn-dissect-inspect" class="btn btn-sm btn-warning" disabled>Kết nối &amp; Audit GATT</button>
+          <button id="btn-dissect-whitelist" class="btn btn-sm btn-secondary" disabled>+ Whitelist</button>
+        </div>
+      </div>
+
+      <div id="dissect-pane" class="scroll-box tall empty-state">
+        Chọn một thiết bị bên trái để xem chi tiết loại địa chỉ MAC (RPA/NRPA/Static), GAP Flags, Vendor ID, khoảng cách TX Power, Raw AD Sections và điểm phơi nhiễm quyền riêng tư.
+      </div>
+    </section>
+  </main>
+
+  <!-- TAB 2: KHÁM PHÁ GATT & KIỂM TOÁN BẢO MẬT -->
+  <main id="tab-gatt" class="split-grid hidden">
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Cây GATT Tương tác (<span id="gatt-target-label">Chưa chọn mục tiêu</span>)</h2>
+        <div class="action-bar">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="chk-read-chars" checked /> Đọc giá trị
+          </label>
+          <label class="checkbox-inline">
+            <input type="checkbox" id="chk-keep-conn" checked /> Giữ kết nối
+          </label>
+          <button id="btn-gatt-pair" class="btn btn-sm btn-primary" disabled>Thử Ghép đôi (Pair)</button>
+          <button id="btn-save-snapshot" class="btn btn-sm btn-secondary" disabled>Lưu Snapshot</button>
+          <button id="btn-gatt-disconnect" class="btn btn-sm btn-danger" disabled>Ngắt kết nối</button>
+        </div>
+      </div>
+
+      <div id="gatt-banner" class="status-banner">
+        Chọn một thiết bị có nhãn "KẾT NỐI ĐƯỢC" ở Tab 1 và bấm "Inspect GATT" để phân tích dịch vụ bên trong.
+      </div>
+
+      <div class="kpi-row kpi-5">
+        <div class="kpi-card">
+          <span class="kpi-label">Xếp hạng <button class="explain-btn" data-topic="grade">?</button></span>
+          <strong id="gatt-kpi-grade" class="kpi-val">-</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Dịch vụ</span>
+          <strong id="gatt-kpi-svc" class="kpi-val cyan">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Đặc tính</span>
+          <strong id="gatt-kpi-char" class="kpi-val">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Đọc tự do</span>
+          <strong id="gatt-kpi-reads" class="kpi-val amber">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">ATT MTU <button class="explain-btn" data-topic="mtu">?</button></span>
+          <strong id="gatt-kpi-mtu" class="kpi-val">-</strong>
+        </div>
+      </div>
+
+      <div class="filter-row">
+        <input id="gatt-search" type="text" class="input-text" placeholder="Tìm Service / Characteristic theo UUID, tên hoặc thuộc tính..." />
+        <select id="gatt-prop-filter" class="input-sm">
+          <option value="all">Tất cả Đặc tính</option>
+          <option value="allowed">Đọc tự do (ALLOWED)</option>
+          <option value="writable">Có quyền Ghi (Write)</option>
+          <option value="notifiable">Hỗ trợ Notify / Indicate</option>
+          <option value="protected">Đã khóa xác thực (PROTECTED)</option>
+        </select>
+      </div>
+
+      <div id="gatt-tree-box" class="scroll-box tall empty-state">
+        Chưa có cây GATT nào được liệt kê.
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Cảnh báo Bảo mật, Diff &amp; Notify Live</h2>
+        <button id="btn-clear-notify" class="btn btn-sm btn-secondary">Xóa luồng Notify</button>
+      </div>
+
+      <div class="subpanel">
+        <h3>Phát hiện Bảo mật &amp; Gợi ý Vá theo Hãng (<span id="findings-count">0</span>)</h3>
+        <div id="gatt-findings-box" class="scroll-box empty-state">
+          Chưa có kết quả kiểm toán.
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <h3>So sánh Trước / Sau Vá (GATT Snapshot Diff)</h3>
+        <div class="action-bar" style="margin-bottom:8px;">
+          <select id="diff-before-select" class="input-sm" style="flex:1;"></select>
+          <span>&rarr;</span>
+          <select id="diff-after-select" class="input-sm" style="flex:1;"></select>
+          <button id="btn-run-diff" class="btn btn-sm btn-primary">So sánh Diff</button>
+        </div>
+        <div id="gatt-diff-box" class="scroll-box short empty-state">
+          Lưu 2 bản Snapshot (trước và sau khi sửa bảo mật) để xem bảng đối chứng thay đổi quyền truy cập.
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <h3>Luồng Dữ liệu Notify / Indicate Thời gian thực (<span id="sub-count">0</span> đang bật)</h3>
+        <div id="gatt-notify-box" class="scroll-box short empty-state">
+          Bấm nút "Notify" ở cây GATT bên trái để xem dữ liệu thay đổi theo thời gian thực.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- TAB 3: GIÁM SÁT AIR WIDS & RADAR 2.4 GHZ -->
+  <main id="tab-wids" class="split-grid hidden">
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Giám sát Sóng 2.4 GHz (Air WIDS &amp; Radar)</h2>
+        <div class="action-bar">
+          <button id="btn-wids-start" class="btn btn-sm btn-success">Bật Air WIDS</button>
+          <button id="btn-wids-stop" class="btn btn-sm btn-danger">Dừng</button>
+          <button id="btn-wids-calibrate" class="btn btn-sm btn-warning">Chuẩn hóa nền (8s)</button>
+          <button id="btn-wids-reset" class="btn btn-sm btn-secondary">Đặt lại</button>
+          <span id="wids-threshold-pill" class="pill pill-neutral">Ngưỡng Flood &gt;= 90/3s</span>
+        </div>
+      </div>
+
+      <div class="action-bar">
+        <button id="btn-record-toggle" class="btn btn-sm btn-secondary">Ghi phiên (.jsonl)</button>
+        <select id="replay-session-select" class="input-sm" style="min-width:200px;"></select>
+        <button id="btn-replay-session" class="btn btn-sm btn-primary">Phát lại Phiên (Forensics)</button>
+        <span id="recording-pill" class="pill pill-muted">Chưa ghi phiên</span>
+      </div>
+
+      <div id="wids-banner" class="status-banner">
+        Hệ thống giám sát xâm nhập không dây thụ động: phát hiện BLE Spam, BadBLE HID, Open-OTA, Tracker bám theo và đo Jitter/Dwell Time.
+      </div>
+
+      <div class="kpi-row">
+        <div class="kpi-card">
+          <span class="kpi-label">Lưu lượng ADV/s</span>
+          <strong id="wids-kpi-pps" class="kpi-val amber">0.0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">MAC (3 giây)</span>
+          <strong id="wids-kpi-macs" class="kpi-val cyan">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Thiết bị thấy</span>
+          <strong id="wids-kpi-seen" class="kpi-val">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Cảnh báo WIDS</span>
+          <strong id="wids-kpi-alerts" class="kpi-val red">0</strong>
+        </div>
+      </div>
+
+      <div class="charts-pair">
+        <div class="subpanel">
+          <div class="chart-header">
+            <h3>Lưu lượng Quảng bá (Gói/s)</h3>
+            <div class="legend"><span class="dot amber"></span> ADV/s</div>
+          </div>
+          <canvas id="wids-pps-chart" width="420" height="145"></canvas>
+        </div>
+        <div class="subpanel">
+          <div class="chart-header">
+            <h3>Theo dõi RSSI (<span id="watch-label">Chưa chọn MAC</span>)</h3>
+            <div class="legend"><span class="dot cyan"></span> dBm</div>
+          </div>
+          <canvas id="wids-rssi-chart" width="420" height="145"></canvas>
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <div class="panel-header" style="margin-bottom:8px;">
+          <h3>Radar Thiết bị Phát sóng Sống (Chu kỳ, Jitter &amp; Thời gian hiện diện)</h3>
+        </div>
+        <div class="filter-row" style="margin-bottom:8px;">
+          <input id="radar-search" type="text" class="input-text" placeholder="Tìm MAC, tên, hãng trên Radar..." />
+          <select id="radar-filter" class="input-sm">
+            <option value="all">Tất cả Radar</option>
+            <option value="tracker">Chỉ Tracker</option>
+            <option value="near">Ở gần (&gt;= -65 dBm)</option>
+            <option value="named">Có tên</option>
+            <option value="whitelisted">Đã Whitelist</option>
+            <option value="risk">Nguy cơ HID / OTA</option>
+          </select>
+        </div>
+        <div id="wids-radar-list" class="scroll-box empty-state">
+          Bấm "Bật Air WIDS" để theo dõi các thiết bị BLE quanh phòng.
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2>Cảnh báo Bất thường, Whitelist &amp; Tương quan MAC</h2>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="chk-baseline-enforce" /> Bật tường lửa Whitelist Baseline
+        </label>
+      </div>
+
+      <div class="subpanel">
+        <h3>Cảnh báo An toàn &amp; Chống Theo dõi (Xử lý 1 chạm) <button class="explain-btn" data-topic="badble_hid">?</button></h3>
+        <div id="wids-alerts-list" class="scroll-box empty-state">
+          Chưa có cảnh báo bất thường nào.
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <h3>Tương quan Xoay MAC Thông minh (<span id="privacy-group-count">0</span>) <button class="explain-btn" data-topic="smart_rpa_handover">?</button></h3>
+        <div id="wids-privacy-groups" class="scroll-box short empty-state">
+          Chưa ghi nhận nhóm MAC xoay vòng chung dấu vân tay.
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <h3>Nhật ký Ra/Vào Khu vực (Presence Timeline)</h3>
+        <div id="wids-presence-box" class="scroll-box short empty-state">
+          Chưa ghi nhận sự kiện xuất hiện/quay lại.
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <h3>Danh sách Tin cậy (Whitelist Baseline — <span id="whitelist-count">0</span>)</h3>
+        <div id="wids-whitelist-box" class="scroll-box short empty-state">
+          Chưa có MAC nào trong Whitelist.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: HEX BIT-FIELD INSPECTOR -->
+  <div id="modal-hex" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="panel-header">
+        <h2>Bộ Giải mã Struct &amp; Bit-Field Hex</h2>
+        <button class="btn btn-sm btn-danger btn-close-modal">Đóng</button>
+      </div>
+      <div class="action-bar" style="margin:10px 0;">
+        <input id="hex-input-box" type="text" class="input-text mono" placeholder="Nhập chuỗi hex (VD: 0xffff0000f0f0f0f0 hoặc 50 49 4e 3a 31 32)" />
+        <button id="btn-run-hex" class="btn btn-sm btn-primary">Giải mã</button>
+      </div>
+      <div id="hex-result-box" class="scroll-box tall empty-state">
+        Bấm vào bất kỳ chuỗi hex nào trong hệ thống hoặc nhập trực tiếp ở trên để giải mã ASCII, Binary, Int16/32, Float32 và Timestamp.
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PROTOCOL EXPLAINER -->
+  <div id="modal-explain" class="modal-backdrop hidden">
+    <div class="modal-box small">
+      <div class="panel-header">
+        <h2 id="explain-title">Giải thích Giao thức BTLE</h2>
+        <button class="btn btn-sm btn-danger btn-close-modal">Đóng</button>
+      </div>
+      <div id="explain-body" style="margin-top:10px;font-size:13px;line-height:1.6;"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: WINDOWS BONDED DEVICES AUDIT -->
+  <div id="modal-bonded" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div class="panel-header">
+        <h2>Kiểm tra Chéo Thiết bị Đã Ghép đôi trên Windows</h2>
+        <button class="btn btn-sm btn-danger btn-close-modal">Đóng</button>
+      </div>
+      <div id="bonded-summary" class="status-banner" style="margin:10px 0;">Đang tải danh sách thiết bị đã ghép đôi từ Windows...</div>
+      <div id="bonded-list-box" class="scroll-box tall empty-state"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=6"></script>
+</body>
+</html>

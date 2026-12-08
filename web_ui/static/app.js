@@ -1,0 +1,1417 @@
+const MAX_POINTS = 60;
+const widsAdvHistory = Array(MAX_POINTS).fill(0);
+
+let scannedDevices = [];
+let selectedScanAddress = null;
+let currentGattReport = null;
+let currentGattSession = {};
+let currentWidsSnapshot = null;
+
+const el = (id) => document.getElementById(id);
+
+function esc(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function setBanner(id, msg, isError = false) {
+  const box = el(id);
+  if (!box) return;
+  box.textContent = msg;
+  box.className = isError ? "status-banner error" : "status-banner";
+}
+
+function switchTab(tabKey) {
+  ["scanner", "gatt", "wids"].forEach((key) => {
+    el(`tab-${key}`).classList.toggle("hidden", key !== tabKey);
+    el(`nav-${key}`).classList.toggle("active", key === tabKey);
+  });
+}
+
+async function apiPost(url, body = {}) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const err = await res.json();
+      if (err && err.detail) msg = err.detail;
+    } catch (_) {}
+    throw new Error(msg);
+  }
+  return await res.json();
+}
+
+function closeAllModals() {
+  document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
+}
+
+async function openExplainModal(topic) {
+  try {
+    const res = await fetch(`/api/explain/${encodeURIComponent(topic)}`).then((r) => r.json());
+    el("explain-title").textContent = res.title || "Giải thích Giao thức BTLE";
+    el("explain-body").innerHTML = `
+      <p><strong>Bản chất giao thức:</strong> ${esc(res.summary)}</p>
+      <p style="margin-top:8px;color:#fcd34d;"><strong>Ý nghĩa An toàn mạng:</strong> ${esc(res.security_note)}</p>
+    `;
+    el("modal-explain").classList.remove("hidden");
+  } catch (err) {
+    setBanner("scan-banner", err.message, true);
+  }
+}
+
+async function runHexInspect(hexStr) {
+  const box = el("hex-result-box");
+  if (!hexStr || !hexStr.trim()) {
+    box.className = "scroll-box tall empty-state";
+    box.textContent = "Vui lòng nhập chuỗi Hex hợp lệ.";
+    return;
+  }
+  try {
+    const res = await apiPost("/api/hex/inspect", { hex: hexStr });
+    const scalars = Object.entries(res.scalars || {})
+      .map(([k, v]) => `<div><strong>${esc(k)}:</strong> <span class="mono">${esc(v)}</span></div>`)
+      .join("");
+    const byteRows = (res.bytes || [])
+      .map(
+        (b) => `
+        <tr>
+          <td class="mono">${esc(b.offset)}</td>
+          <td class="mono">${esc(b.hex)}</td>
+          <td class="mono">${esc(b.bits)}</td>
+          <td class="mono">${esc(b.uint8)}</td>
+          <td class="mono">${esc(b.int8)}</td>
+          <td class="mono">${esc(b.ascii)}</td>
+        </tr>`
+      )
+      .join("");
+
+    box.className = "scroll-box tall";
+    box.innerHTML = `
+      <div class="dissect-card">
+        <div><strong>Độ dài:</strong> ${esc(res.length)} bytes &bull; <strong>ASCII:</strong> <span class="mono">${esc(res.ascii)}</span></div>
+        <div class="mono" style="margin-top:4px;">Hex: ${esc(res.hex)}</div>
+      </div>
+      <div class="dissect-card">
+        <strong>Giải mã Kiểu Số &amp; Dấu thời gian (Little / Big Endian)</strong>
+        <div class="kv-grid" style="margin-top:6px;">${scalars || "<div>Cần >= 2 bytes để giải mã Int16/32/Float32.</div>"}</div>
+      </div>
+      <div class="dissect-card">
+        <strong>Phân tích từng Byte &amp; Bit-Field (8-bit)</strong>
+        <table class="section-table">
+          <thead><tr><th>Offset</th><th>Hex</th><th>Binary</th><th>UInt8</th><th>Int8</th><th>ASCII</th></tr></thead>
+          <tbody>${byteRows}</tbody>
+        </table>
+      </div>
+    `;
+  } catch (err) {
+    box.className = "scroll-box tall empty-state";
+    box.textContent = err.message;
+  }
+}
+
+function openHexModal(initialHex = "") {
+  el("modal-hex").classList.remove("hidden");
+  if (initialHex) {
+    el("hex-input-box").value = initialHex;
+    runHexInspect(initialHex);
+  }
+}
+
+async function openBondedModal() {
+  el("modal-bonded").classList.remove("hidden");
+  el("bonded-summary").textContent = "Đang truy vấn danh sách thiết bị đã ghép đôi từ Windows WinRT...";
+  el("bonded-list-box").innerHTML = "";
+  try {
+    const res = await fetch("/api/windows/bonded").then((r) => r.json());
+    el("bonded-summary").textContent =
+      `Tìm thấy ${res.count} thiết bị đã ghép đôi trên Windows (${res.ble_count} BLE, ${res.classic_count} Classic/Dual-Mode, ${res.active_in_air_count} đang phát sóng ngoài không khí).`;
+    const listBox = el("bonded-list-box");
+    if (!res.devices || res.devices.length === 0) {
+      listBox.className = "scroll-box tall empty-state";
+      listBox.textContent = "Windows hiện chưa lưu thiết bị Bluetooth nào đã ghép đôi.";
+      return;
+    }
+    listBox.className = "scroll-box tall";
+    listBox.innerHTML = res.devices
+      .map((d) => {
+        const riskCls =
+          d.risk_level === "HIGH" ? "sev-HIGH" : d.risk_level === "MEDIUM" ? "sev-MEDIUM" : "sev-SECURE";
+        return `
+          <div class="finding-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <strong>${esc(d.name)} <span class="pill pill-neutral">${esc(d.protocol)}</span></strong>
+              <span>
+                ${d.seen_in_air_now ? `<span class="pill pill-safe">Đang phát sóng (${esc(d.air_rssi)} dBm)</span>` : '<span class="pill pill-muted">Ngoại tuyến</span>'}
+                <span class="sev ${riskCls}">${esc(d.risk_level)}</span>
+              </span>
+            </div>
+            <div class="mono" style="margin-top:4px;">MAC: ${esc(d.address)} &bull; Mức bảo vệ Windows: ${esc(d.protection_level)}</div>
+          </div>
+        `;
+      })
+      .join("");
+  } catch (err) {
+    el("bonded-summary").textContent = `Lỗi truy vấn: ${err.message}`;
+  }
+}
+
+function updateHeaderStatus(payload) {
+  if (payload.hardware) {
+    const hwBadge = el("badge-hw");
+    hwBadge.textContent = "BLUETOOTH LAPTOP (BLEAK)";
+    hwBadge.className = "pill pill-safe";
+  }
+
+  if (payload.gatt_session) {
+    const g = payload.gatt_session;
+    const gBadge = el("badge-gatt");
+    if (g.connected) {
+      gBadge.textContent = `GATT: ĐANG KẾT NỐI (${g.name || g.address})`;
+      gBadge.className = "pill pill-safe";
+      el("btn-gatt-disconnect").disabled = false;
+      el("btn-gatt-pair").disabled = false;
+    } else {
+      gBadge.textContent = "GATT: CHƯA KẾT NỐI";
+      gBadge.className = "pill pill-muted";
+      el("btn-gatt-disconnect").disabled = true;
+      el("btn-gatt-pair").disabled = true;
+    }
+  }
+
+  if (payload.wids) {
+    const w = payload.wids;
+    const wBadge = el("badge-wids");
+    if (w.running) {
+      wBadge.textContent = `AIR WIDS: ĐANG CHẠY (${Number(w.adv_pps || 0).toFixed(1)} gói/s)`;
+      wBadge.className = "pill pill-amber";
+    } else if (w.replay_mode) {
+      wBadge.textContent = "AIR WIDS: PHÁT LẠI PHIÊN";
+      wBadge.className = "pill pill-neutral";
+    } else {
+      wBadge.textContent = "AIR WIDS: TẮT";
+      wBadge.className = "pill pill-muted";
+    }
+  }
+}
+
+function drawChart(canvasId, seriesList, minY = 0, fixedMaxY = null) {
+  const canvas = el(canvasId);
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const allValues = seriesList.flatMap((s) => s.data);
+  const maxVal = fixedMaxY !== null ? fixedMaxY : Math.max(10, ...allValues);
+  const span = Math.max(1, maxVal - minY);
+
+  ctx.strokeStyle = "#1e293b";
+  ctx.lineWidth = 1;
+  for (let i = 1; i <= 4; i++) {
+    const y = (h / 5) * i;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
+  }
+
+  seriesList.forEach(({ data, color }) => {
+    if (!data || data.length === 0) return;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    const denom = Math.max(1, data.length - 1);
+    data.forEach((val, idx) => {
+      const x = (idx / denom) * (w - 20) + 10;
+      const clamped = Math.max(minY, Math.min(maxVal, val));
+      const y = h - 14 - ((clamped - minY) / span) * (h - 28);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+}
+
+function filterScannedDevices() {
+  const query = (el("scan-search").value || "").trim().toLowerCase();
+  const mode = el("scan-filter").value;
+
+  return scannedDevices.filter((d) => {
+    if (mode === "named" && d.name === "<Unnamed BLE Device>") return false;
+    if (mode === "connectable" && d.raw_adv?.is_connectable !== true) return false;
+    if (
+      mode === "connectable_near" &&
+      (d.raw_adv?.is_connectable !== true || Number(d.rssi) < -68)
+    )
+      return false;
+    if (mode === "tracker" && !d.ecosystem?.is_tracker) return false;
+    if (mode === "high_privacy" && (d.privacy?.score || 0) < 65) return false;
+
+    if (!query) return true;
+    const hay = [
+      d.name,
+      d.address,
+      d.vendor,
+      ...(d.service_uuids || []),
+      ...(d.ecosystem?.frames || []),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(query);
+  });
+}
+
+function renderScannedList() {
+  const list = filterScannedDevices();
+  el("scan-count").textContent = list.length;
+  const box = el("scan-device-list");
+  if (list.length === 0) {
+    box.className = "scroll-box tall empty-state";
+    box.textContent =
+      scannedDevices.length === 0
+        ? "Chưa có dữ liệu quét nào."
+        : "Không có thiết bị nào khớp bộ lọc hiện tại.";
+    return;
+  }
+
+  box.className = "scroll-box tall";
+  box.innerHTML = list
+    .map((d) => {
+      const selectedCls = d.address === selectedScanAddress ? " selected" : "";
+      const addrType = d.address_info?.address_type || "Unknown";
+      const ecoCat = d.ecosystem?.category || "Generic BLE";
+      const isConnectable = d.raw_adv?.is_connectable;
+      const connPill =
+        isConnectable === true
+          ? '<span class="pill pill-safe">KẾT NỐI ĐƯỢC</span>'
+          : isConnectable === false
+          ? '<span class="pill pill-muted">CHỈ PHÁT BEACON</span>'
+          : '<span class="pill pill-neutral">CHƯA RÕ</span>';
+      const signalPill =
+        Number(d.rssi) < -70 && isConnectable === true
+          ? '<span class="pill pill-amber" title="Tín hiệu yếu/xa có thể bị timeout khi nối GATT">TÍN HIỆU YẾU</span>'
+          : "";
+      const trackerPill = d.ecosystem?.is_tracker
+        ? '<span class="sev sev-HIGH">TRACKER</span>'
+        : "";
+      const privLevel = d.privacy?.level || "LOW";
+      const privCls =
+        privLevel === "HIGH" ? "sev-HIGH" : privLevel === "MEDIUM" ? "sev-MEDIUM" : "sev-LOW";
+      const btnText = isConnectable === false ? "Không GATT" : "Inspect GATT";
+      const btnDisabled = isConnectable === false ? "disabled" : "";
+
+      return `
+        <div class="device-card${selectedCls}" data-addr="${esc(d.address)}">
+          <div style="min-width:0;flex:1;">
+            <div>
+              <strong>${esc(d.name)}</strong>
+              <span class="pill pill-muted">${esc(d.vendor)}</span>
+              ${connPill}
+              ${signalPill}
+              ${trackerPill}
+            </div>
+            <div class="mono" style="margin-top:3px;">
+              ${esc(d.address)} &bull; ${esc(addrType)} &bull; RSSI ${esc(d.rssi)} dBm (~${esc(d.proximity?.estimated_distance_m)}m)
+            </div>
+            <div class="tag-row">
+              <span class="pill pill-neutral">${esc(ecoCat)}</span>
+              <span class="sev ${privCls}">Riêng tư ${esc(d.privacy?.score)}/100</span>
+              ${(d.ecosystem?.frames || []).slice(0, 2).map((f) => `<span class="pill pill-amber">${esc(f)}</span>`).join("")}
+            </div>
+          </div>
+          <div class="action-bar">
+            <button class="btn btn-xs btn-warning btn-quick-inspect" data-addr="${esc(d.address)}" ${btnDisabled}>${btnText}</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  box.querySelectorAll(".device-card").forEach((card) => {
+    card.onclick = (evt) => {
+      if (evt.target.closest(".btn-quick-inspect")) return;
+      selectDissectDevice(card.getAttribute("data-addr"));
+    };
+  });
+
+  box.querySelectorAll(".btn-quick-inspect").forEach((btn) => {
+    btn.onclick = () => inspectDevice(btn.getAttribute("data-addr"));
+  });
+}
+
+function addrExplainTopic(addrType) {
+  const low = String(addrType || "").toLowerCase();
+  if (low.includes("non-resolvable")) return "nrpa";
+  if (low.includes("resolvable")) return "rpa";
+  if (low.includes("static")) return "random_static";
+  if (low.includes("public")) return "public_mac";
+  return "rpa";
+}
+
+function selectDissectDevice(address) {
+  selectedScanAddress = address;
+  renderScannedList();
+  const dev = scannedDevices.find((d) => d.address === address);
+  const pane = el("dissect-pane");
+  if (!dev) {
+    el("btn-dissect-inspect").disabled = true;
+    el("btn-dissect-whitelist").disabled = true;
+    return;
+  }
+
+  const isConnectable = dev.raw_adv?.is_connectable;
+  el("btn-dissect-inspect").disabled = isConnectable === false;
+  el("btn-dissect-inspect").textContent =
+    isConnectable === false ? "Chỉ phát Beacon (Không GATT)" : "Kết nối & Audit GATT";
+  el("btn-dissect-whitelist").disabled = false;
+  el("btn-dissect-inspect").onclick = () => inspectDevice(dev.address);
+  el("btn-dissect-whitelist").onclick = () => addWhitelistEntry(dev.address, dev.name, dev.vendor);
+
+  const flagsList = dev.raw_adv?.flags_decoded || [];
+  const rawSections = dev.raw_adv?.raw_sections || [];
+  const svcData = dev.service_data || [];
+  const frames = dev.ecosystem?.frames || [];
+  const privReasons = dev.privacy?.reasons || [];
+  const addrTopic = addrExplainTopic(dev.address_info?.address_type);
+
+  const mfgHexClean = dev.manufacturer_hex
+    ? dev.manufacturer_hex
+        .split("|")
+        .map((part) => {
+          const idx = part.indexOf(":");
+          if (idx === -1) return esc(part);
+          const prefix = part.slice(0, idx + 1);
+          const hexVal = part.slice(idx + 1).trim();
+          return `${esc(prefix)}<span class="hex-link" data-hex="${esc(hexVal)}" title="Bấm để giải mã Struct/Bitfield Hex">${esc(hexVal)}</span>`;
+        })
+        .join(" | ")
+    : "";
+
+  pane.className = "scroll-box tall";
+  pane.innerHTML = `
+    <div class="dissect-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <strong style="font-size:14px;">${esc(dev.name)}</strong>
+        <span class="sev ${dev.privacy?.level === "HIGH" ? "sev-HIGH" : dev.privacy?.level === "MEDIUM" ? "sev-MEDIUM" : "sev-LOW"}">
+          Phơi nhiễm Riêng tư: ${esc(dev.privacy?.score)}/100 (${esc(dev.privacy?.level)})
+        </span>
+      </div>
+      <div class="mono" style="margin-top:4px;">MAC: ${esc(dev.address)} &bull; Hãng: ${esc(dev.vendor)} (${esc((dev.company_ids || []).join(", ") || "Không rõ")})</div>
+    </div>
+
+    <div class="dissect-card">
+      <strong>1. Phân tích Địa chỉ MAC &amp; Cơ chế Xoay vòng <button class="explain-btn" data-topic="${esc(addrTopic)}">?</button></strong>
+      <div class="kv-grid" style="margin-top:6px;">
+        <div><strong>Loại địa chỉ:</strong> ${esc(dev.address_info?.address_type)}</div>
+        <div><strong>2 bit MSB:</strong> ${esc(dev.address_info?.msb_hint)}</div>
+        <div><strong>Xoay vòng MAC:</strong> ${dev.address_info?.rotates ? "Có (Ẩn danh)" : "Không (Định danh tĩnh)"}</div>
+        <div><strong>Kiểu gói ADV:</strong> ${esc(dev.raw_adv?.adv_type)}</div>
+      </div>
+      <div style="margin-top:5px;color:#9ca3af;">${esc(dev.address_info?.privacy_note)}</div>
+    </div>
+
+    <div class="dissect-card">
+      <strong>2. Tín hiệu, TX Power &amp; Ước lượng Khoảng cách <button class="explain-btn" data-topic="tx_power">?</button></strong>
+      <div class="kv-grid" style="margin-top:6px;">
+        <div><strong>RSSI:</strong> ${esc(dev.rssi)} dBm</div>
+        <div><strong>TX Power:</strong> ${dev.tx_power !== null && dev.tx_power !== undefined ? esc(dev.tx_power) + " dBm" : "Không công bố"}</div>
+        <div><strong>Suy hao (Path Loss):</strong> ${dev.proximity?.path_loss_db !== null && dev.proximity?.path_loss_db !== undefined ? esc(dev.proximity.path_loss_db) + " dB" : "N/A"}</div>
+        <div><strong>Khoảng cách ước lượng:</strong> ~${esc(dev.proximity?.estimated_distance_m)}m (${esc(dev.proximity?.proximity_zone)})</div>
+      </div>
+    </div>
+
+    <div class="dissect-card">
+      <strong>3. Cờ GAP Flags &amp; Chữ ký Hệ sinh thái <button class="explain-btn" data-topic="flags">?</button></strong>
+      <div style="margin-top:6px;"><strong>Flags (${esc(dev.raw_adv?.flags_hex || "N/A")}):</strong> ${flagsList.length ? esc(flagsList.join(" | ")) : "Không đính kèm"}</div>
+      <div style="margin-top:5px;"><strong>Phân loại thiết bị:</strong> ${esc(dev.ecosystem?.category)}</div>
+      <div style="margin-top:5px;"><strong>Khung giao thức giải mã:</strong> ${frames.length ? esc(frames.join("; ")) : "Không có"}</div>
+      <div style="margin-top:5px;"><strong>Service UUIDs:</strong> <span class="mono">${dev.service_uuids?.length ? esc(dev.service_uuids.join(", ")) : "Không có"}</span></div>
+      ${mfgHexClean ? `<div style="margin-top:5px;"><strong>Manufacturer Hex (bấm để soi Bit):</strong> <span class="mono">${mfgHexClean}</span></div>` : ""}
+      ${svcData.length ? `<div style="margin-top:5px;"><strong>Service Data:</strong> <span class="mono">${svcData.map((s) => `${esc(s.label)}=<span class="hex-link" data-hex="${esc(s.hex)}">0x${esc(s.hex)}</span>`).join(" | ")}</span></div>` : ""}
+    </div>
+
+    <div class="dissect-card">
+      <strong>4. Lý do Chấm điểm Phơi nhiễm Riêng tư</strong>
+      <ul style="margin:6px 0 0;padding-left:18px;">
+        ${privReasons.map((r) => `<li>${esc(r)}</li>`).join("") || "<li>Mức phơi nhiễm tối thiểu.</li>"}
+      </ul>
+    </div>
+
+    <div class="dissect-card">
+      <strong>5. Các Section AD Thô từ WinRT (${rawSections.length} section, ${esc(dev.raw_adv?.raw_payload_bytes || 0)}B)</strong>
+      ${
+        rawSections.length
+          ? `<table class="section-table">
+              <thead><tr><th>Nguồn</th><th>Mã</th><th>Tên AD Type</th><th>Dài</th><th>Hex (bấm soi)</th></tr></thead>
+              <tbody>
+                ${rawSections
+                  .map(
+                    (s) => `
+                    <tr>
+                      <td>${esc(s.source)}</td>
+                      <td class="mono">${esc(s.type_hex)}</td>
+                      <td>${esc(s.type_name)}</td>
+                      <td>${esc(s.length)}</td>
+                      <td class="mono"><span class="hex-link" data-hex="${esc(s.hex)}">${esc(s.hex)}</span></td>
+                    </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>`
+          : `<div style="margin-top:5px;color:#9ca3af;">Không có raw AD sections trên adapter/gói này.</div>`
+      }
+    </div>
+  `;
+}
+
+function renderGattReport(report, sessionState) {
+  currentGattReport = report || {};
+  currentGattSession = sessionState || {};
+  const tree = currentGattReport.gatt_tree || [];
+  const findings = currentGattReport.findings || [];
+  const summary = currentGattReport.summary || {};
+  const grade = currentGattReport.security_grade || {};
+
+  el("gatt-target-label").textContent = currentGattReport.address
+    ? `${currentGattReport.name} (${currentGattReport.address})`
+    : "Chưa chọn mục tiêu";
+  el("btn-save-snapshot").disabled = !currentGattReport.address;
+
+  const gradeEl = el("gatt-kpi-grade");
+  if (grade.grade) {
+    gradeEl.textContent = `${grade.grade} (${grade.score})`;
+    gradeEl.className = `kpi-val ${
+      grade.grade === "A" || grade.grade === "B"
+        ? "cyan"
+        : grade.grade === "C"
+        ? "amber"
+        : "red"
+    }`;
+  } else {
+    gradeEl.textContent = "-";
+    gradeEl.className = "kpi-val";
+  }
+
+  el("gatt-kpi-svc").textContent = summary.services ?? tree.length;
+  el("gatt-kpi-char").textContent = summary.characteristics ?? 0;
+  el("gatt-kpi-reads").textContent = summary.readable_allowed ?? 0;
+  el("gatt-kpi-mtu").textContent = currentGattReport.mtu_size ?? "-";
+  el("findings-count").textContent = findings.length;
+
+  renderGattTreeFiltered();
+  renderGattFindings(findings);
+  renderNotifyStream(currentGattSession);
+}
+
+function renderGattTreeFiltered() {
+  const box = el("gatt-tree-box");
+  const tree = currentGattReport?.gatt_tree || [];
+  const q = (el("gatt-search").value || "").trim().toLowerCase();
+  const propFilter = (el("gatt-prop-filter")?.value || "all").toLowerCase();
+  const isConnected = Boolean(currentGattSession?.connected);
+  const subSet = new Set(
+    (currentGattSession?.subscriptions || []).map((s) => String(s.uuid).toLowerCase())
+  );
+
+  if (tree.length === 0) {
+    box.className = "scroll-box tall empty-state";
+    box.textContent = "Chưa có cây GATT nào được liệt kê.";
+    return;
+  }
+
+  const filteredServices = tree
+    .map((svc) => {
+      const svcMatch = `${svc.label} ${svc.uuid}`.toLowerCase().includes(q);
+      const chars = (svc.characteristics || []).filter((ch) => {
+        const props = ch.properties || [];
+        const status = String(ch.read_status || "");
+        if (propFilter === "allowed" && status !== "ALLOWED") return false;
+        if (
+          propFilter === "writable" &&
+          !props.includes("write") &&
+          !props.includes("write-without-response")
+        )
+          return false;
+        if (
+          propFilter === "notifiable" &&
+          !props.includes("notify") &&
+          !props.includes("indicate")
+        )
+          return false;
+        if (propFilter === "protected" && !status.startsWith("PROTECTED")) return false;
+
+        if (!q || svcMatch) return true;
+        const hay = `${ch.label} ${ch.uuid} ${props.join(" ")} ${ch.preview || ""}`.toLowerCase();
+        return hay.includes(q);
+      });
+      return { ...svc, characteristics: chars };
+    })
+    .filter((svc) => svc.characteristics.length > 0);
+
+  if (filteredServices.length === 0) {
+    box.className = "scroll-box tall empty-state";
+    box.textContent = "Không có Service/Characteristic nào khớp bộ lọc.";
+    return;
+  }
+
+  box.className = "scroll-box tall";
+  box.innerHTML = filteredServices
+    .map(
+      (svc) => `
+      <details class="service-card" open>
+        <summary>
+          <span>${esc(svc.label)} <span class="mono">(${esc(svc.uuid)})</span></span>
+          <span class="pill pill-muted">${svc.characteristics.length} char(s)</span>
+        </summary>
+        ${svc.characteristics
+          .map((ch) => {
+            const props = ch.properties || [];
+            const canRead = isConnected && props.includes("read");
+            const canWrite =
+              isConnected &&
+              (props.includes("write") || props.includes("write-without-response"));
+            const canNotify = isConnected && (props.includes("notify") || props.includes("indicate"));
+            const isSubbed = subSet.has(String(ch.uuid).toLowerCase());
+            const statusCls =
+              ch.read_status === "ALLOWED"
+                ? "pill-amber"
+                : String(ch.read_status).startsWith("PROTECTED")
+                ? "pill-safe"
+                : "pill-muted";
+            const explainStatus = String(ch.read_status).startsWith("PROTECTED")
+              ? `<button class="explain-btn" data-topic="att_0x05">?</button>`
+              : "";
+
+            const intsText =
+              ch.decoded?.ints && Object.keys(ch.decoded.ints).length
+                ? ` | ints=${JSON.stringify(ch.decoded.ints)}`
+                : "";
+            const rawHexVal = ch.decoded?.hex || "";
+            const hexHtml =
+              rawHexVal && rawHexVal !== "<empty>"
+                ? `<span class="hex-link" data-hex="${esc(rawHexVal)}" title="Bấm giải mã Hex">${esc(rawHexVal)}</span>`
+                : esc(rawHexVal);
+
+            const descText = (ch.descriptors || [])
+              .map((d) => `${d.label}${d.preview ? `(${d.preview})` : ""}`)
+              .join(", ");
+
+            const writeBox = canWrite
+              ? `
+                <div class="action-bar" style="margin-top:6px;">
+                  <input type="text" class="input-sm write-val-input" placeholder="Dữ liệu thử (VD: OPEN hoặc 01 ff)" style="width:180px;" />
+                  <select class="input-sm write-enc-select">
+                    <option value="utf8">UTF-8</option>
+                    <option value="hex">Hex</option>
+                  </select>
+                  <button class="btn btn-xs btn-warning btn-char-write" data-uuid="${esc(ch.uuid)}" data-resp="${props.includes("write") ? "1" : "0"}">Thử Ghi (Write)</button>
+                </div>
+              `
+              : "";
+
+            return `
+              <div class="char-row">
+                <div style="min-width:0;flex:1;">
+                  <div>
+                    <strong>${esc(ch.label)}</strong>
+                    <span class="mono">[${esc(ch.handle)}]</span>
+                    <span class="pill ${statusCls}">${esc(ch.read_status)}</span>${explainStatus}
+                  </div>
+                  <div class="mono" style="margin-top:2px;">${esc(ch.uuid)} &bull; Quyền: ${esc(props.join(", "))}</div>
+                  ${
+                    ch.preview
+                      ? `<div class="mono" style="margin-top:3px;color:#fcd34d;">Giá trị: "${esc(ch.preview)}" | hex=${hexHtml}${esc(intsText)}</div>`
+                      : ""
+                  }
+                  ${descText ? `<div class="mono" style="margin-top:2px;color:#9ca3af;">Descriptors: ${esc(descText)} <button class="explain-btn" data-topic="cccd_0x2902">?</button></div>` : ""}
+                  ${writeBox}
+                </div>
+                <div class="action-bar">
+                  ${canRead ? `<button class="btn btn-xs btn-secondary btn-char-read" data-uuid="${esc(ch.uuid)}">Đọc lại</button>` : ""}
+                  ${canRead ? `<button class="btn btn-xs btn-secondary btn-char-ratelimit" data-uuid="${esc(ch.uuid)}" title="Gửi 15 lệnh đọc liên tiếp đo tốc độ & Rate-Limit">Rate-Limit (15x)</button>` : ""}
+                  ${
+                    canNotify
+                      ? `<button class="btn btn-xs ${isSubbed ? "btn-danger" : "btn-primary"} btn-char-notify" data-uuid="${esc(ch.uuid)}" data-sub="${isSubbed ? "1" : "0"}">${isSubbed ? "Hủy Notify" : "Notify"}</button>`
+                      : ""
+                  }
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </details>
+    `
+    )
+    .join("");
+
+  box.querySelectorAll(".btn-char-read").forEach((btn) => {
+    btn.onclick = async () => {
+      const uuid = btn.getAttribute("data-uuid");
+      try {
+        const res = await apiPost("/api/gatt/read", { uuid });
+        setBanner("gatt-banner", `Đọc ${res.label}: "${res.decoded.preview}" (${res.decoded.hex})`);
+        const st = await fetch("/api/status").then((r) => r.json());
+        renderGattReport(st.inspected, st.gatt_session);
+      } catch (err) {
+        setBanner("gatt-banner", err.message, true);
+      }
+    };
+  });
+
+  box.querySelectorAll(".btn-char-ratelimit").forEach((btn) => {
+    btn.onclick = async () => {
+      const uuid = btn.getAttribute("data-uuid");
+      btn.disabled = true;
+      setBanner("gatt-banner", `Đang gửi 15 lệnh đọc liên tiếp tới ${uuid} để kiểm tra Rate-Limit...`);
+      try {
+        const res = await apiPost("/api/gatt/rate-limit", { uuid, count: 15 });
+        setBanner(
+          "gatt-banner",
+          `Rate-Limit [${res.label}]: Thành công ${res.succeeded}/${res.attempts} | TB=${res.avg_ms}ms (Min=${res.min_ms}ms, Max=${res.max_ms}ms) -> ${res.posture}`,
+          res.dropped || res.failed > 0
+        );
+      } catch (err) {
+        setBanner("gatt-banner", err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  });
+
+  box.querySelectorAll(".btn-char-write").forEach((btn) => {
+    btn.onclick = async () => {
+      const uuid = btn.getAttribute("data-uuid");
+      const withResp = btn.getAttribute("data-resp") === "1";
+      const row = btn.closest(".char-row");
+      const data = row.querySelector(".write-val-input").value;
+      const encoding = row.querySelector(".write-enc-select").value;
+      try {
+        const res = await apiPost("/api/gatt/write", {
+          uuid,
+          data,
+          encoding,
+          response: withResp,
+        });
+        const isWarn = res.status === "ALLOWED_UNAUTHENTICATED_WRITE";
+        setBanner(
+          "gatt-banner",
+          `Thử Ghi ${res.label} (${res.payload_len}B = 0x${res.payload_hex}): ${res.status}`,
+          isWarn
+        );
+        if (res.security_grade && currentGattReport) {
+          currentGattReport.security_grade = res.security_grade;
+          renderGattReport(currentGattReport, currentGattSession);
+        }
+      } catch (err) {
+        setBanner("gatt-banner", err.message, true);
+      }
+    };
+  });
+
+  box.querySelectorAll(".btn-char-notify").forEach((btn) => {
+    btn.onclick = async () => {
+      const uuid = btn.getAttribute("data-uuid");
+      const subbed = btn.getAttribute("data-sub") === "1";
+      try {
+        const session = await apiPost(subbed ? "/api/gatt/unsubscribe" : "/api/gatt/subscribe", { uuid });
+        currentGattSession = session;
+        renderGattTreeFiltered();
+        renderNotifyStream(session);
+        setBanner("gatt-banner", `${subbed ? "Đã hủy đăng ký Notify trên" : "Đang lắng nghe Notify thời gian thực trên"} ${uuid}`);
+      } catch (err) {
+        setBanner("gatt-banner", err.message, true);
+      }
+    };
+  });
+}
+
+function renderGattFindings(findings) {
+  const box = el("gatt-findings-box");
+  if (!findings || findings.length === 0) {
+    box.className = "scroll-box empty-state";
+    box.textContent = currentGattReport?.address
+      ? "Không phát hiện lỗ hổng đọc/ghi trái phép."
+      : "Chưa có kết quả kiểm toán.";
+    return;
+  }
+  box.className = "scroll-box";
+  box.innerHTML = findings
+    .map((f) => {
+      const vr = f.vendor_remediation;
+      return `
+      <div class="finding-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <strong>[${esc(f.finding_id)}] ${esc(f.title)}</strong>
+          <span class="sev sev-${esc(f.severity)}">${esc(f.severity)}</span>
+        </div>
+        <div class="mono" style="margin:3px 0;">${esc(f.characteristic_uuid)}</div>
+        <div>${esc(f.evidence)}</div>
+        ${
+          vr
+            ? `<div style="margin-top:4px;color:#86efac;"><strong>Gợi ý vá (${esc(vr.platform)}):</strong> ${esc(vr.advice_vi)}<br><span class="mono">${esc(vr.snippet)}</span></div>`
+            : `<div style="margin-top:3px;color:#9ca3af;"><strong>Khuyến nghị:</strong> ${esc(f.remediation)}</div>`
+        }
+      </div>
+    `;
+    })
+    .join("");
+}
+
+function renderSnapshotDropdowns(snapshots) {
+  const list = snapshots || [];
+  const opts = list
+    .map(
+      (s) =>
+        `<option value="${esc(s.snapshot_id)}">${esc(s.label)} [${esc(s.grade)}:${esc(s.score)}]</option>`
+    )
+    .join("");
+  el("diff-before-select").innerHTML = opts || "<option value=''>Chưa có Snapshot</option>";
+  el("diff-after-select").innerHTML = opts || "<option value=''>Chưa có Snapshot</option>";
+  if (list.length >= 2) {
+    el("diff-before-select").selectedIndex = 1;
+    el("diff-after-select").selectedIndex = 0;
+  }
+}
+
+function renderDiffResult(diff) {
+  const box = el("gatt-diff-box");
+  const deltaSign = diff.score_delta > 0 ? `+${diff.score_delta}` : `${diff.score_delta}`;
+  const changed = (diff.changes || []).filter((c) => c.change_type !== "UNCHANGED");
+  const rows = changed.length ? changed : diff.changes || [];
+
+  box.className = "scroll-box short";
+  box.innerHTML = `
+    <div class="finding-card">
+      <strong>Trước (${esc(diff.before_grade?.grade)}:${esc(diff.before_grade?.score)}) &rarr; Sau (${esc(diff.after_grade?.grade)}:${esc(diff.after_grade?.score)}) | Biến thiên: ${esc(deltaSign)} điểm</strong>
+      <div class="mono" style="margin-top:3px;">Hardened=${esc(diff.summary_counts?.hardened)} | Weakened=${esc(diff.summary_counts?.weakened)} | Unchanged=${esc(diff.summary_counts?.unchanged)}</div>
+    </div>
+    ${rows
+      .slice(0, 20)
+      .map(
+        (c) => `
+        <div class="char-row">
+          <div>
+            <strong>${esc(c.label)}</strong> <span class="pill pill-neutral">${esc(c.change_type)}</span>
+            <div class="mono">${esc(c.before_status)} &rarr; ${esc(c.after_status)}</div>
+          </div>
+        </div>`
+      )
+      .join("")}
+  `;
+}
+
+function renderNotifyStream(session) {
+  const subs = session?.subscriptions || [];
+  const events = session?.notify_events || [];
+  el("sub-count").textContent = subs.length;
+
+  const box = el("gatt-notify-box");
+  if (events.length === 0) {
+    box.className = "scroll-box short empty-state";
+    box.textContent = subs.length
+      ? `Đang lắng nghe ${subs.length} Characteristic... chờ dữ liệu gửi về.`
+      : 'Bấm nút "Notify" ở cây GATT bên trái để xem dữ liệu thay đổi theo thời gian thực.';
+    return;
+  }
+
+  box.className = "scroll-box short";
+  box.innerHTML = events
+    .map((ev) => {
+      const ts = new Date(ev.timestamp * 1000).toLocaleTimeString();
+      return `
+        <div class="finding-card">
+          <div style="display:flex;justify-content:space-between;">
+            <strong>${esc(ev.label)}</strong>
+            <span class="mono">${esc(ts)} (${esc(ev.length)}B)</span>
+          </div>
+          <div class="mono" style="margin-top:3px;color:#7dd3fc;">
+            Giá trị: "${esc(ev.preview)}" | Hex: <span class="hex-link" data-hex="${esc(ev.hex)}">${esc(ev.hex)}</span>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function filterRadarDevices(devices) {
+  const q = (el("radar-search")?.value || "").trim().toLowerCase();
+  const mode = el("radar-filter")?.value || "all";
+
+  return (devices || []).filter((d) => {
+    if (mode === "tracker" && !d.is_tracker) return false;
+    if (mode === "near" && Number(d.rssi) < -65) return false;
+    if (mode === "named" && d.name === "<Unnamed BLE Device>") return false;
+    if (mode === "whitelisted" && !d.whitelisted) return false;
+    if (mode === "risk" && !d.has_hid && !d.has_ota) return false;
+    if (!q) return true;
+    const hay = `${d.name} ${d.address} ${d.vendor} ${(d.frames || []).join(" ")}`.toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function renderWidsSnapshot(snap) {
+  if (!snap) return;
+  currentWidsSnapshot = snap;
+
+  el("wids-kpi-pps").textContent = Number(snap.adv_pps || 0).toFixed(1);
+  el("wids-kpi-macs").textContent = snap.unique_macs_window ?? 0;
+  el("wids-kpi-seen").textContent = snap.total_devices_seen ?? 0;
+  el("wids-kpi-alerts").textContent = snap.alert_count ?? 0;
+
+  el("btn-wids-start").classList.toggle("active", Boolean(snap.running));
+  el("btn-wids-stop").classList.toggle("active", !snap.running);
+
+  if (snap.calibration) {
+    const cal = snap.calibration;
+    const pill = el("wids-threshold-pill");
+    if (pill) {
+      pill.textContent = cal.calibrated
+        ? `Đã chuẩn hóa: Flood >= ${cal.flood_threshold}/3s (Nền ${cal.baseline_pps} pps)`
+        : `Ngưỡng Flood >= ${cal.flood_threshold}/3s`;
+      pill.className = cal.calibrated ? "pill pill-safe" : "pill pill-neutral";
+    }
+  }
+
+  if (snap.recording) {
+    const rec = snap.recording;
+    const rPill = el("recording-pill");
+    const rBtn = el("btn-record-toggle");
+    if (rec.recording) {
+      rPill.textContent = `Đang ghi ${rec.file} (${rec.recorded_events} gói)`;
+      rPill.className = "pill pill-warn";
+      rBtn.textContent = "Dừng ghi phiên";
+      rBtn.className = "btn btn-sm btn-danger";
+    } else {
+      rPill.textContent = rec.file ? `Đã lưu ${rec.file} (${rec.recorded_events} gói)` : "Chưa ghi phiên";
+      rPill.className = "pill pill-muted";
+      rBtn.textContent = "Ghi phiên (.jsonl)";
+      rBtn.className = "btn btn-sm btn-secondary";
+    }
+  }
+
+  widsAdvHistory.push(Number(snap.adv_pps || 0));
+  if (widsAdvHistory.length > MAX_POINTS) widsAdvHistory.shift();
+  drawChart("wids-pps-chart", [{ data: widsAdvHistory, color: "#f59e0b" }], 0, null);
+
+  el("watch-label").textContent = snap.watched_address || "Chưa chọn MAC";
+  const rssiPoints = (snap.watched_rssi_history || []).map((p) => p.rssi);
+  drawChart("wids-rssi-chart", [{ data: rssiPoints, color: "#38bdf8" }], -100, -25);
+
+  // Radar table with search/filter + Jitter + Dwell Time
+  const radarBox = el("wids-radar-list");
+  const devs = filterRadarDevices(snap.devices || []);
+  if (devs.length === 0) {
+    radarBox.className = "scroll-box empty-state";
+    radarBox.textContent = snap.running
+      ? "Đang lắng nghe sóng 2.4 GHz (hoặc không khớp bộ lọc)..."
+      : 'Bấm "Bật Air WIDS" để theo dõi các thiết bị BLE quanh phòng.';
+  } else {
+    radarBox.className = "scroll-box";
+    radarBox.innerHTML = devs
+      .map((d) => {
+        const wlBadge = d.whitelisted
+          ? '<span class="sev sev-SECURE">TIN CẬY</span>'
+          : d.is_tracker
+          ? '<span class="sev sev-HIGH">TRACKER</span>'
+          : "";
+        const hidBadge = d.has_hid ? '<span class="sev sev-HIGH">HID</span>' : "";
+        const otaBadge = d.has_ota ? '<span class="sev sev-MEDIUM">OTA</span>' : "";
+        const intervalText = d.avg_interval_ms
+          ? `Chu kỳ ~${d.avg_interval_ms}ms (Jitter ${d.jitter_ms}ms: ${d.stability})`
+          : d.stability || "";
+        return `
+          <div class="char-row">
+            <div style="min-width:0;flex:1;">
+              <div>
+                <strong>${esc(d.name)}</strong> ${wlBadge}${hidBadge}${otaBadge}
+                <span class="pill pill-muted">${esc(d.vendor)}</span>
+              </div>
+              <div class="mono">${esc(d.address)} &bull; ${esc(d.address_type)} &bull; RSSI ${esc(d.rssi)} dBm (${esc(d.proximity_zone)}) &bull; ${esc(d.adv_count)} gói</div>
+              <div class="mono" style="color:#9ca3af;">Hiện diện: ${esc(d.dwell_seconds)}s (${esc(d.sessions_count)} lần)${intervalText ? ` &bull; ${esc(intervalText)}` : ""}</div>
+            </div>
+            <div class="action-bar">
+              <button class="btn btn-xs btn-secondary btn-watch-mac" data-addr="${esc(d.address)}">Theo dõi RSSI</button>
+              <button class="btn btn-xs btn-success btn-wl-add" data-addr="${esc(d.address)}" data-name="${esc(d.name)}" data-vendor="${esc(d.vendor)}">+WL</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    radarBox.querySelectorAll(".btn-watch-mac").forEach((b) => {
+      b.onclick = () => watchDeviceRssi(b.getAttribute("data-addr"));
+    });
+    radarBox.querySelectorAll(".btn-wl-add").forEach((b) => {
+      b.onclick = () =>
+        addWhitelistEntry(
+          b.getAttribute("data-addr"),
+          b.getAttribute("data-name"),
+          b.getAttribute("data-vendor")
+        );
+    });
+  }
+
+  // Alerts with 1-click +WL & Watch RSSI buttons!
+  const alertsBox = el("wids-alerts-list");
+  const alerts = snap.alerts || [];
+  if (alerts.length === 0) {
+    alertsBox.className = "scroll-box empty-state";
+    alertsBox.textContent = "Chưa có cảnh báo bất thường nào.";
+  } else {
+    alertsBox.className = "scroll-box";
+    alertsBox.innerHTML = alerts
+      .map((a) => {
+        const ts = new Date(a.timestamp * 1000).toLocaleTimeString();
+        const mac = a.details?.address || "";
+        const devName = a.details?.name || "";
+        const devVendor = a.details?.vendor || "";
+        const quickBtns = mac
+          ? `
+            <div class="action-bar" style="margin-top:5px;">
+              <button class="btn btn-xs btn-secondary btn-alert-watch" data-addr="${esc(mac)}">Theo dõi RSSI</button>
+              <button class="btn btn-xs btn-success btn-alert-wl" data-addr="${esc(mac)}" data-name="${esc(devName)}" data-vendor="${esc(devVendor)}">+WL Tin cậy</button>
+            </div>`
+          : "";
+        return `
+          <div class="alert-card ${esc(a.severity)}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <strong>${esc(a.rule_id)}</strong>
+              <span><span class="sev sev-${esc(a.severity)}">${esc(a.severity)}</span> <span class="mono">${esc(ts)}</span></span>
+            </div>
+            <div style="margin-top:3px;">${esc(a.message)}</div>
+            ${quickBtns}
+          </div>
+        `;
+      })
+      .join("");
+
+    alertsBox.querySelectorAll(".btn-alert-watch").forEach((b) => {
+      b.onclick = () => watchDeviceRssi(b.getAttribute("data-addr"));
+    });
+    alertsBox.querySelectorAll(".btn-alert-wl").forEach((b) => {
+      b.onclick = () =>
+        addWhitelistEntry(
+          b.getAttribute("data-addr"),
+          b.getAttribute("data-name"),
+          b.getAttribute("data-vendor")
+        );
+    });
+  }
+
+  // Smart RPA Privacy correlation groups
+  const groups = snap.privacy_groups || [];
+  el("privacy-group-count").textContent = groups.length;
+  const grpBox = el("wids-privacy-groups");
+  if (groups.length === 0) {
+    grpBox.className = "scroll-box short empty-state";
+    grpBox.textContent = "Chưa ghi nhận nhóm MAC xoay vòng chung dấu vân tay.";
+  } else {
+    grpBox.className = "scroll-box short";
+    grpBox.innerHTML = groups
+      .map((g) => {
+        const isSameDev = g.correlation_type === "LIKELY_SAME_PHYSICAL_DEVICE";
+        const badgeCls = isSameDev ? "pill-warn" : "pill-muted";
+        return `
+        <div class="finding-card">
+          <div>
+            <strong>${esc(g.vendor)}</strong> &bull; ${esc(g.mac_count)} MAC liên kết
+            <span class="pill ${badgeCls}">${esc(g.correlation_label)}</span>
+          </div>
+          <div class="mono" style="margin-top:3px;">MACs: ${esc(g.macs.join(", "))}</div>
+          <div style="color:#9ca3af;">Tên: ${esc(g.names.join(", "))}</div>
+        </div>
+      `;
+      })
+      .join("");
+  }
+
+  // Asset Presence Timeline
+  const pres = snap.presence_events || [];
+  const presBox = el("wids-presence-box");
+  if (pres.length === 0) {
+    presBox.className = "scroll-box short empty-state";
+    presBox.textContent = "Chưa ghi nhận sự kiện xuất hiện/quay lại.";
+  } else {
+    presBox.className = "scroll-box short";
+    presBox.innerHTML = pres
+      .slice(0, 25)
+      .map((ev) => {
+        const ts = new Date(ev.timestamp * 1000).toLocaleTimeString();
+        const evLabel = ev.event === "REAPPEARED" ? `Quay lại (vắng ${ev.gap_s}s)` : "Mới xuất hiện";
+        return `
+          <div class="char-row">
+            <div>
+              <strong>${esc(ev.name)}</strong> <span class="pill pill-neutral">${esc(evLabel)}</span>
+              <div class="mono">${esc(ev.address)} (${esc(ev.vendor)}) &bull; ${esc(ev.rssi)} dBm</div>
+            </div>
+            <span class="mono">${esc(ts)}</span>
+          </div>`;
+      })
+      .join("");
+  }
+
+  // Whitelist
+  const wl = snap.whitelist || { enforce_baseline: false, entries: [] };
+  el("chk-baseline-enforce").checked = Boolean(wl.enforce_baseline);
+  el("whitelist-count").textContent = (wl.entries || []).length;
+  const wlBox = el("wids-whitelist-box");
+  if (!wl.entries || wl.entries.length === 0) {
+    wlBox.className = "scroll-box short empty-state";
+    wlBox.textContent = "Chưa có MAC nào trong Whitelist.";
+  } else {
+    wlBox.className = "scroll-box short";
+    wlBox.innerHTML = wl.entries
+      .map(
+        (entry) => `
+        <div class="char-row">
+          <div>
+            <strong>${esc(entry.label)}</strong>
+            <div class="mono">${esc(entry.address)}${entry.expected_vendor ? ` &bull; Hãng: ${esc(entry.expected_vendor)}` : ""}</div>
+          </div>
+          <button class="btn btn-xs btn-danger btn-wl-rm" data-addr="${esc(entry.address)}">Xóa</button>
+        </div>
+      `
+      )
+      .join("");
+    wlBox.querySelectorAll(".btn-wl-rm").forEach((b) => {
+      b.onclick = () => removeWhitelistEntry(b.getAttribute("data-addr"));
+    });
+  }
+}
+
+function renderReplaySessionsDropdown(sessions) {
+  const sel = el("replay-session-select");
+  if (!sessions || sessions.length === 0) {
+    sel.innerHTML = "<option value=''>Chưa có file phiên .jsonl</option>";
+    return;
+  }
+  sel.innerHTML = sessions
+    .map(
+      (s) =>
+        `<option value="${esc(s.filename)}">${esc(s.filename)} (${Math.round(s.size_bytes / 1024)} KB)</option>`
+    )
+    .join("");
+}
+
+async function inspectDevice(address) {
+  switchTab("gatt");
+  let elapsed = 0;
+  setBanner("gatt-banner", `Đang kết nối tới ${address} và liệt kê GATT (0s)...`);
+  const timer = setInterval(() => {
+    elapsed += 1;
+    setBanner("gatt-banner", `Đang kết nối tới ${address} và liệt kê GATT (${elapsed}s)...`);
+  }, 1000);
+  document.querySelectorAll(".btn-quick-inspect, #btn-dissect-inspect").forEach((b) => {
+    b.disabled = true;
+  });
+  try {
+    const readChars = el("chk-read-chars").checked;
+    const keepConnected = el("chk-keep-conn").checked;
+    const data = await apiPost("/api/gatt/inspect", {
+      address,
+      read_chars: readChars,
+      keep_connected: keepConnected,
+    });
+    clearInterval(timer);
+    renderGattReport(data, data.gatt_session);
+    setBanner(
+      "gatt-banner",
+      `Đã kiểm tra ${data.name} (${data.address}): ${data.summary.services} dịch vụ, ${data.summary.characteristics} đặc tính, Xếp hạng ${data.security_grade?.grade} (${data.security_grade?.score}/100).`
+    );
+  } catch (err) {
+    clearInterval(timer);
+    setBanner("gatt-banner", err.message, true);
+  } finally {
+    clearInterval(timer);
+    renderScannedList();
+    if (selectedScanAddress) selectDissectDevice(selectedScanAddress);
+  }
+}
+
+async function watchDeviceRssi(address) {
+  const snap = await apiPost("/api/wids/watch", { address });
+  renderWidsSnapshot(snap);
+}
+
+async function addWhitelistEntry(address, label = "", expectedVendor = "") {
+  try {
+    await apiPost("/api/wids/whitelist/add", {
+      address,
+      label,
+      expected_vendor: expectedVendor,
+    });
+    const st = await fetch("/api/status").then((r) => r.json());
+    renderWidsSnapshot(st.wids);
+    setBanner("wids-banner", `Đã thêm ${address} (${label || "thiết bị"}) vào Whitelist tin cậy.`);
+  } catch (err) {
+    setBanner("wids-banner", err.message, true);
+  }
+}
+
+async function removeWhitelistEntry(address) {
+  try {
+    await apiPost("/api/wids/whitelist/remove", { address });
+    const st = await fetch("/api/status").then((r) => r.json());
+    renderWidsSnapshot(st.wids);
+  } catch (err) {
+    setBanner("wids-banner", err.message, true);
+  }
+}
+
+async function init() {
+  el("nav-scanner").onclick = () => switchTab("scanner");
+  el("nav-gatt").onclick = () => switchTab("gatt");
+  el("nav-wids").onclick = () => switchTab("wids");
+
+  el("scan-search").oninput = renderScannedList;
+  el("scan-filter").onchange = renderScannedList;
+  el("gatt-search").oninput = renderGattTreeFiltered;
+  el("gatt-prop-filter").onchange = renderGattTreeFiltered;
+  el("radar-search").oninput = () => renderWidsSnapshot(currentWidsSnapshot);
+  el("radar-filter").onchange = () => renderWidsSnapshot(currentWidsSnapshot);
+
+  // Global delegation for Hex Inspector links, Explainer `?` buttons, and Modals
+  document.addEventListener("click", (evt) => {
+    const hexEl = evt.target.closest(".hex-link");
+    if (hexEl) {
+      openHexModal(hexEl.getAttribute("data-hex"));
+      return;
+    }
+    const expEl = evt.target.closest(".explain-btn");
+    if (expEl) {
+      openExplainModal(expEl.getAttribute("data-topic"));
+      return;
+    }
+    if (evt.target.closest(".btn-close-modal") || evt.target.classList.contains("modal-backdrop")) {
+      closeAllModals();
+    }
+  });
+  document.addEventListener("keydown", (evt) => {
+    if (evt.key === "Escape") closeAllModals();
+  });
+
+  el("btn-open-hex").onclick = () => openHexModal("");
+  el("btn-run-hex").onclick = () => runHexInspect(el("hex-input-box").value);
+  el("btn-windows-bonded").onclick = openBondedModal;
+
+  el("btn-import-json").onclick = () => el("file-import-json").click();
+  el("file-import-json").onchange = async (evt) => {
+    const file = evt.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const res = await apiPost("/api/import/json", { payload: parsed });
+      const st = res.status;
+      scannedDevices = st.devices || [];
+      renderScannedList();
+      if (scannedDevices.length > 0) selectDissectDevice(scannedDevices[0].address);
+      if (st.inspected && st.inspected.address) {
+        renderGattReport(st.inspected, st.gatt_session);
+      }
+      setBanner("scan-banner", `Đã nạp JSON CLI (${res.imported.join(", ")}).`);
+    } catch (err) {
+      setBanner("scan-banner", `Lỗi nạp JSON: ${err.message}`, true);
+    } finally {
+      evt.target.value = "";
+    }
+  };
+
+  el("btn-scan").onclick = async () => {
+    const btn = el("btn-scan");
+    btn.disabled = true;
+    const duration = Number(el("scan-duration").value || 5);
+    const scanningMode = el("scan-mode").value || "active";
+    setBanner("scan-banner", `Đang quét gói quảng bá BLE 2.4 GHz (${duration}s)...`);
+    try {
+      const res = await apiPost("/api/scan", { duration, scanning_mode: scanningMode });
+      scannedDevices = res.devices || [];
+      renderScannedList();
+      if (scannedDevices.length > 0) {
+        selectDissectDevice(scannedDevices[0].address);
+      }
+      const connCount = res.connectable_count ?? scannedDevices.filter((d) => d.raw_adv?.is_connectable === true).length;
+      setBanner(
+        "scan-banner",
+        `Bắt được ${res.count} thiết bị BLE: ${connCount} thiết bị kết nối GATT được, ${res.count - connCount} Beacon chỉ phát 1 chiều.`
+      );
+    } catch (err) {
+      setBanner("scan-banner", err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  el("btn-gatt-pair").onclick = async () => {
+    const btn = el("btn-gatt-pair");
+    btn.disabled = true;
+    setBanner("gatt-banner", "Đang thử ghép đôi (OS Pairing) và đối chiếu quyền GATT trước/sau ghép đôi...");
+    try {
+      const res = await apiPost("/api/gatt/pair");
+      renderGattReport(res.report, res.gatt_session);
+      if (res.diff) renderDiffResult(res.diff);
+      setBanner("gatt-banner", `${res.pairing_status}: ${res.pairing_note}`, !res.pairing_ok);
+    } catch (err) {
+      setBanner("gatt-banner", err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  el("btn-save-snapshot").onclick = async () => {
+    try {
+      const label = prompt("Nhập nhãn cho Snapshot (VD: Truoc_Va hoặc Sau_Va):", "") ?? "";
+      const res = await apiPost("/api/gatt/snapshot/save", { label });
+      renderSnapshotDropdowns(res.snapshots);
+      setBanner("gatt-banner", `Đã lưu Snapshot '${res.saved.label}' (Hạng ${res.saved.grade} - ${res.saved.score} điểm).`);
+    } catch (err) {
+      setBanner("gatt-banner", err.message, true);
+    }
+  };
+
+  el("btn-run-diff").onclick = async () => {
+    const beforeId = el("diff-before-select").value;
+    const afterId = el("diff-after-select").value;
+    if (!beforeId || !afterId) return;
+    try {
+      const diff = await apiPost("/api/gatt/diff", { before_id: beforeId, after_id: afterId });
+      renderDiffResult(diff);
+    } catch (err) {
+      setBanner("gatt-banner", err.message, true);
+    }
+  };
+
+  el("btn-gatt-disconnect").onclick = async () => {
+    try {
+      const session = await apiPost("/api/gatt/disconnect");
+      currentGattSession = session;
+      renderGattTreeFiltered();
+      setBanner("gatt-banner", "Đã ngắt kết nối với thiết bị BLE.");
+    } catch (err) {
+      setBanner("gatt-banner", err.message, true);
+    }
+  };
+
+  el("btn-clear-notify").onclick = async () => {
+    const session = await apiPost("/api/gatt/notifications/clear");
+    currentGattSession = session;
+    renderNotifyStream(session);
+  };
+
+  el("btn-wids-start").onclick = async () => {
+    try {
+      const snap = await apiPost("/api/wids/start");
+      renderWidsSnapshot(snap);
+      setBanner("wids-banner", "Air WIDS đang lắng nghe sóng 2.4 GHz theo thời gian thực.");
+    } catch (err) {
+      setBanner("wids-banner", err.message, true);
+    }
+  };
+
+  el("btn-wids-stop").onclick = async () => {
+    const snap = await apiPost("/api/wids/stop");
+    renderWidsSnapshot(snap);
+    setBanner("wids-banner", "Đã tạm dừng Air WIDS.");
+  };
+
+  el("btn-wids-reset").onclick = async () => {
+    const snap = await apiPost("/api/wids/reset");
+    widsAdvHistory.fill(0);
+    renderWidsSnapshot(snap);
+    setBanner("wids-banner", "Đã xóa bộ đếm và danh sách cảnh báo Air WIDS.");
+  };
+
+  el("btn-wids-calibrate").onclick = async () => {
+    const btn = el("btn-wids-calibrate");
+    btn.disabled = true;
+    setBanner("wids-banner", "Đang đo lưu lượng nền 2.4 GHz của phòng trong 8 giây...");
+    try {
+      const res = await apiPost("/api/wids/calibrate", { duration: 8.0 });
+      renderWidsSnapshot(res.wids);
+      setBanner(
+        "wids-banner",
+        `Đã chuẩn hóa nền (${res.calibration.baseline_pps} gói/s). Ngưỡng Flood mới: ${res.calibration.flood_threshold} gói/3s.`
+      );
+    } catch (err) {
+      setBanner("wids-banner", err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  el("btn-record-toggle").onclick = async () => {
+    const isRec = Boolean(currentWidsSnapshot?.recording?.recording);
+    try {
+      const res = await apiPost(isRec ? "/api/wids/record/stop" : "/api/wids/record/start", { label: "lab" });
+      renderReplaySessionsDropdown(res.sessions);
+      const st = await fetch("/api/status").then((r) => r.json());
+      renderWidsSnapshot(st.wids);
+      setBanner(
+        "wids-banner",
+        isRec
+          ? `Đã lưu file ghi phiên ${res.recording.file || ""} (${res.recording.recorded_events} gói).`
+          : `Đang ghi trực tiếp sóng BLE vào ${res.recording.file}...`
+      );
+    } catch (err) {
+      setBanner("wids-banner", err.message, true);
+    }
+  };
+
+  el("btn-replay-session").onclick = async () => {
+    const filename = el("replay-session-select").value;
+    if (!filename) return;
+    try {
+      const res = await apiPost("/api/wids/replay", { filename });
+      widsAdvHistory.fill(0);
+      renderWidsSnapshot(res.snapshot);
+      setBanner("wids-banner", `Đã phát lại dữ liệu thực tế từ ${res.filename} (${res.events_loaded} sự kiện).`);
+    } catch (err) {
+      setBanner("wids-banner", err.message, true);
+    }
+  };
+
+  el("chk-baseline-enforce").onchange = async (evt) => {
+    await apiPost("/api/wids/baseline", { enforce_baseline: evt.target.checked });
+    const st = await fetch("/api/status").then((r) => r.json());
+    renderWidsSnapshot(st.wids);
+  };
+
+  const initial = await fetch("/api/status").then((r) => r.json());
+  updateHeaderStatus(initial);
+  scannedDevices = initial.devices || [];
+  renderScannedList();
+  renderSnapshotDropdowns(initial.snapshots);
+  renderReplaySessionsDropdown(initial.recorded_sessions);
+  if (initial.inspected && initial.inspected.address) {
+    renderGattReport(initial.inspected, initial.gatt_session);
+  }
+  renderWidsSnapshot(initial.wids);
+
+  const wsProto = window.location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${wsProto}://${window.location.host}/ws/live`);
+  ws.onmessage = (evt) => {
+    const msg = JSON.parse(evt.data);
+    updateHeaderStatus(msg);
+    if (msg.gatt_session) {
+      const wasConn = Boolean(currentGattSession?.connected);
+      const nowConn = Boolean(msg.gatt_session.connected);
+      currentGattSession = msg.gatt_session;
+      renderNotifyStream(msg.gatt_session);
+      if (wasConn !== nowConn) {
+        renderGattTreeFiltered();
+      }
+    }
+    if (msg.wids) {
+      renderWidsSnapshot(msg.wids);
+    }
+  };
+}
+
+init().catch((err) => setBanner("scan-banner", `Lỗi khởi tạo: ${err.message}`, true));

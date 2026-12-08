@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "btle-security-auditor": {
+      "command": "C:\\Users\\PC\\Desktop\\BTLE\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "mcp_server.ble_mcp_server"
+      ],
+      "env": {
+        "PYTHONPATH": "C:\\Users\\PC\\Desktop\\BTLE"
+      }
+    }
+  }
+}

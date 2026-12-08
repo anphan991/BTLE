@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Báo cáo Kiểm toán Bảo mật BTLE &amp; Giám sát Air WIDS</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --critical: #ef4444;
+      --high: #f97316;
+      --medium: #eab308;
+      --low: #38bdf8;
+      --ok: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 28px;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .container { max-width: 1100px; margin: 0 auto; }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 16px;
+      margin-bottom: 24px;
+    }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    h2 { margin: 28px 0 12px; font-size: 18px; border-left: 4px solid var(--low); padding-left: 10px; }
+    .meta { color: var(--muted); font-size: 13px; }
+    .btn-print {
+      background: #2563eb;
+      color: #fff;
+      border: 0;
+      border-radius: 8px;
+      padding: 10px 16px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    .stat {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .stat .label { color: var(--muted); font-size: 12px; text-transform: uppercase; }
+    .stat .value { font-size: 24px; font-weight: 700; margin-top: 4px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 18px;
+      font-size: 13px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    code {
+      background: rgba(15, 23, 42, 0.75);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-family: Consolas, monospace;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .sev-CRITICAL { background: var(--critical); }
+    .sev-HIGH { background: var(--high); }
+    .sev-MEDIUM { background: var(--medium); color: #0f172a; }
+    .sev-LOW { background: var(--low); color: #0f172a; }
+    .sev-SECURE { background: var(--ok); color: #0f172a; }
+    @media print {
+      body { background: #fff; color: #0f172a; padding: 12px; }
+      .card, .stat { background: #fff; border-color: #cbd5e1; }
+      .btn-print { display: none; }
+      code { background: #f1f5f9; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>Báo cáo Kiểm toán Bảo mật BTLE &amp; Giám sát Air WIDS</h1>
+        <div class="meta">
+          Mục tiêu: <strong>{{ target_name }}</strong> (<code>{{ target_address }}</code>)
+          &bull; Nguồn: <strong>{{ target_mode | upper }}</strong>
+          {% if mtu_size %}&bull; ATT MTU: <strong>{{ mtu_size }}</strong>{% endif %}
+          &bull; Tạo lúc: {{ generated_at }}
+        </div>
+      </div>
+      <button class="btn-print" onclick="window.print()">In / Lưu PDF</button>
+    </div>
+
+    <div class="grid">
+      <div class="stat">
+        <div class="label">Xếp hạng</div>
+        <div class="value" style="color: var(--ok);">{{ security_grade.grade if security_grade and security_grade.grade else "-" }}</div>
+      </div>
+      <div class="stat">
+        <div class="label">Critical</div>
+        <div class="value" style="color: var(--critical);">{{ severity_counts.CRITICAL }}</div>
+      </div>
+      <div class="stat">
+        <div class="label">High</div>
+        <div class="value" style="color: var(--high);">{{ severity_counts.HIGH }}</div>
+      </div>
+      <div class="stat">
+        <div class="label">Medium</div>
+        <div class="value" style="color: var(--medium);">{{ severity_counts.MEDIUM }}</div>
+      </div>
+      <div class="stat">
+        <div class="label">Low</div>
+        <div class="value" style="color: var(--low);">{{ severity_counts.LOW }}</div>
+      </div>
+      <div class="stat">
+        <div class="label">Cảnh báo WIDS</div>
+        <div class="value">{{ wids_alerts | length }}</div>
+      </div>
+    </div>
+
+    <h2>Tóm tắt Đánh giá</h2>
+    <div class="card">
+      {% if security_grade and security_grade.grade %}
+      <p style="margin: 0 0 8px;">
+        <strong>Điểm An toàn Tổng hợp:</strong> {{ security_grade.score }}/100 — Hạng <strong>{{ security_grade.grade }}</strong> ({{ security_grade.label_vi }}).
+      </p>
+      {% endif %}
+      <p style="margin: 0;">
+        {% if findings %}
+          Quá trình kiểm toán không phá hủy đã ghi nhận <strong>{{ findings | length }}</strong> vấn đề bảo mật/quyền riêng tư trên giao diện GATT.
+          Vui lòng áp dụng khuyến nghị kỹ thuật theo từng nền tảng chip bên dưới.
+        {% else %}
+          Không phát hiện rò rỉ đọc/ghi trái phép trong phạm vi kiểm tra hiện tại.
+        {% endif %}
+      </p>
+    </div>
+
+    {% if adv_dissection %}
+    <h2>Bóc tách Gói Quảng bá (Advertisement Dissection)</h2>
+    <div class="card">
+      <div class="kv-grid">
+        <div><strong>Nhà sản xuất (Vendor):</strong> {{ adv_dissection.vendor }} ({{ adv_dissection.company_ids | join(", ") or "Không rõ" }})</div>
+        <div><strong>Loại địa chỉ MAC:</strong> {{ adv_dissection.address_info.address_type }}</div>
+        <div><strong>Kiểu quảng bá:</strong> {{ adv_dissection.raw_adv.adv_type }}</div>
+        <div><strong>Cờ GAP Flags:</strong> <code>{{ adv_dissection.raw_adv.flags_hex or "N/A" }}</code> {{ adv_dissection.raw_adv.flags_decoded | join(", ") }}</div>
+        <div><strong>RSSI / TX Power:</strong> {{ adv_dissection.rssi }} dBm / {{ adv_dissection.tx_power if adv_dissection.tx_power is not none else "N/A" }}</div>
+        <div><strong>Khoảng cách ước lượng:</strong> {{ adv_dissection.proximity.proximity_zone }} (~{{ adv_dissection.proximity.estimated_distance_m }}m)</div>
+        <div><strong>Phân loại thiết bị:</strong> {{ adv_dissection.ecosystem.category }}</div>
+        <div><strong>Phơi nhiễm thụ động:</strong> {{ adv_dissection.privacy.score }}/100 ({{ adv_dissection.privacy.level }})</div>
+      </div>
+    </div>
+    {% endif %}
+
+    <h2>Cấu trúc GATT Đã Liệt kê</h2>
+    <div class="card">
+      {% if gatt_tree %}
+      <table>
+        <thead>
+          <tr>
+            <th>Service</th>
+            <th>Characteristic</th>
+            <th>Handle</th>
+            <th>Properties</th>
+            <th>Trạng thái đọc &amp; Giá trị</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for svc in gatt_tree %}
+            {% for ch in svc.characteristics %}
+            <tr>
+              <td>{{ svc.label }}<br><code>{{ svc.uuid }}</code></td>
+              <td>{{ ch.label }}<br><code>{{ ch.uuid }}</code></td>
+              <td><code>{{ ch.handle }}</code></td>
+              <td><code>{{ ch.properties | join(", ") }}</code></td>
+              <td>
+                <strong>{{ ch.read_status }}</strong>
+                {% if ch.preview %}<br><code>{{ ch.preview }}</code>{% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="meta">Chưa có dữ liệu liệt kê GATT.</p>
+      {% endif %}
+    </div>
+
+    <h2>Chi tiết Phát hiện Bảo mật &amp; Gợi ý Vá lỗi theo Hãng</h2>
+    {% if findings %}
+      {% for item in findings %}
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+          <strong>[{{ item.finding_id }}] {{ item.title }}</strong>
+          <span class="badge sev-{{ item.severity }}">{{ item.severity }}</span>
+        </div>
+        <div class="meta" style="margin-bottom:8px;">Characteristic / Service: <code>{{ item.characteristic_uuid }}</code></div>
+        <p style="margin: 4px 0;"><strong>Bằng chứng:</strong> {{ item.evidence }}</p>
+        <p style="margin: 4px 0;"><strong>Tác động:</strong> {{ item.impact }}</p>
+        <p style="margin: 4px 0;"><strong>Khuyến nghị chung:</strong> {{ item.remediation }}</p>
+        {% if item.vendor_remediation %}
+        <p style="margin: 4px 0;"><strong>Vá lỗi theo nền tảng ({{ item.vendor_remediation.platform }}):</strong> {{ item.vendor_remediation.advice_vi }}<br><code>{{ item.vendor_remediation.snippet }}</code></p>
+        {% endif %}
+      </div>
+      {% endfor %}
+    {% else %}
+      <div class="card">
+        <span class="badge sev-SECURE">AN TOÀN</span>
+        Tất cả Characteristic đã kiểm tra đều yêu cầu xác thực hoặc không mở quyền ghi/đọc nhạy cảm.
+      </div>
+    {% endif %}
+
+    {% if privacy_groups %}
+    <h2>Tương quan Xoay MAC (Smart RPA Correlation)</h2>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Vendor</th>
+            <th>Phân loại tương quan</th>
+            <th>Các MAC liên kết</th>
+            <th>Tên quan sát</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for grp in privacy_groups %}
+          <tr>
+            <td>{{ grp.vendor }}</td>
+            <td>{{ grp.correlation_label or grp.correlation_type }}</td>
+            <td><code>{{ grp.macs | join(", ") }}</code></td>
+            <td>{{ grp.names | join(", ") }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    <h2>Nhật ký Cảnh báo Air WIDS 2.4 GHz</h2>
+    <div class="card">
+      {% if wids_alerts %}
+      <table>
+        <thead>
+          <tr>
+            <th>Thời gian</th>
+            <th>Luật</th>
+            <th>Mức độ</th>
+            <th>Nội dung</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for alert in wids_alerts %}
+          <tr>
+            <td>{{ alert.formatted_time }}</td>
+            <td><code>{{ alert.rule_id }}</code></td>
+            <td><span class="badge sev-{{ alert.severity }}">{{ alert.severity }}</span></td>
+            <td>{{ alert.message }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="meta">Không có cảnh báo bất thường Air WIDS nào được kích hoạt.</p>
+      {% endif %}
+    </div>
+  </div>
+</body>
+</html>

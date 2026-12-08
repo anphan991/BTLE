@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+captures/*.btsnoop
+captures/*.pcap
+captures/*.log
+reports/output/
+.DS_Store

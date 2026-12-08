@@ -1,0 +1,954 @@
+"""Real-time 2.4 GHz BLE Air WIDS with BadBLE/OTA Watchdog, Jitter, Dwell Time, Smart RPA & Replay."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import defaultdict, deque
+import csv
+from dataclasses import asdict, dataclass
+from datetime import datetime
+import io
+import json
+import math
+from pathlib import Path
+import time
+from typing import Any
+
+from bleak import BleakScanner
+from bleak.backends.device import BLEDevice
+from bleak.backends.scanner import AdvertisementData
+from bleak.exc import BleakBluetoothNotAvailableError
+
+from ble_core.adv_dissector import dissect_advertisement
+from red_team.real_ble_auditor import BluetoothUnavailableError
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_WHITELIST_PATH = ROOT_DIR / "data" / "whitelist.json"
+SESSIONS_DIR = ROOT_DIR / "captures" / "sessions"
+
+
+@dataclass
+class RealAirAlert:
+    """Alert generated from live 2.4 GHz BLE air advertisements."""
+
+    timestamp: float
+    rule_id: str
+    severity: str
+    message: str
+    details: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class RealAirWidsConfig:
+    """Thresholds tuned for real-world ambient BLE environments."""
+
+    window_seconds: float = 3.0
+    total_adv_flood_threshold: int = 90
+    per_mac_burst_threshold: int = 20
+    proximity_rssi_threshold: int = -42
+    baseline_unknown_rssi_threshold: int = -65
+    badble_hid_rssi_threshold: int = -65
+    ota_min_packets: int = 3
+    ota_min_duration_s: float = 5.0
+    tracker_min_packets: int = 5
+    tracker_min_duration_s: float = 8.0
+    tracker_rssi_threshold: int = -78
+    name_collision_window_s: float = 15.0
+    presence_gap_s: float = 15.0
+    alert_cooldown_s: float = 4.0
+
+
+class RealAirWidsMonitor:
+    """Passive real-air BLE WIDS, behavioral profiler, privacy correlator, and .jsonl recorder."""
+
+    def __init__(
+        self,
+        config: RealAirWidsConfig | None = None,
+        whitelist_path: Path | None = None,
+        sessions_dir: Path | None = None,
+    ) -> None:
+        self.config = config or RealAirWidsConfig()
+        self.whitelist_path = whitelist_path or DEFAULT_WHITELIST_PATH
+        self.sessions_dir = sessions_dir or SESSIONS_DIR
+        self._scanner: BleakScanner | None = None
+        self.running = False
+        self.replay_mode = False
+        self.last_error: str | None = None
+        self.enforce_baseline = False
+
+        self._adv_timestamps: deque[tuple[float, str]] = deque()
+        self._per_mac_window: dict[str, deque[float]] = defaultdict(deque)
+        self._name_macs: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+        self._devices: dict[str, dict[str, Any]] = {}
+        self._rssi_history: dict[str, deque[dict[str, Any]]] = defaultdict(
+            lambda: deque(maxlen=40)
+        )
+        self._interval_samples: dict[str, deque[float]] = defaultdict(
+            lambda: deque(maxlen=25)
+        )
+        self._last_pkt_ts: dict[str, float] = {}
+        self._presence_events: deque[dict[str, Any]] = deque(maxlen=150)
+
+        self._tracker_first_seen: dict[str, float] = {}
+        self._ota_first_seen: dict[str, float] = {}
+        self._fingerprint_macs: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+        self._alerts: list[RealAirAlert] = []
+        self._last_fired: dict[str, float] = {}
+        self._total_packets = 0
+
+        self._recording_path: Path | None = None
+        self._recording_fh: io.TextIOWrapper | None = None
+        self._recorded_count = 0
+
+        self._whitelist: dict[str, dict[str, Any]] = {}
+        self._calibration: dict[str, Any] = {
+            "calibrated": False,
+            "baseline_pps": None,
+            "peak_3s_window": None,
+            "flood_threshold": self.config.total_adv_flood_threshold,
+            "mac_burst_threshold": self.config.per_mac_burst_threshold,
+        }
+        self._load_whitelist()
+
+    def _load_whitelist(self) -> None:
+        if not self.whitelist_path.exists():
+            self._whitelist = {}
+            return
+        try:
+            data = json.loads(self.whitelist_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._whitelist = {
+                    k.upper(): v for k, v in data.items() if isinstance(v, dict)
+                }
+        except Exception:
+            self._whitelist = {}
+
+    def _save_whitelist(self) -> None:
+        self.whitelist_path.parent.mkdir(parents=True, exist_ok=True)
+        self.whitelist_path.write_text(
+            json.dumps(self._whitelist, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    def add_to_whitelist(
+        self,
+        address: str,
+        *,
+        label: str = "",
+        expected_vendor: str = "",
+    ) -> dict[str, Any]:
+        norm = address.strip().upper()
+        seen = self._devices.get(norm) or self._devices.get(address)
+        resolved_label = label.strip() or (seen["name"] if seen else norm)
+        resolved_vendor = expected_vendor.strip() or (
+            seen["vendor"] if seen and seen.get("vendor") != "Unknown" else ""
+        )
+        self._whitelist[norm] = {
+            "address": norm,
+            "label": resolved_label,
+            "expected_vendor": resolved_vendor,
+            "added_at": time.time(),
+        }
+        self._save_whitelist()
+        for dev in self._devices.values():
+            if dev["address"].upper() == norm:
+                dev["whitelisted"] = True
+        return self.get_whitelist_summary()
+
+    def remove_from_whitelist(self, address: str) -> dict[str, Any]:
+        norm = address.strip().upper()
+        self._whitelist.pop(norm, None)
+        self._save_whitelist()
+        for dev in self._devices.values():
+            if dev["address"].upper() == norm:
+                dev["whitelisted"] = False
+        return self.get_whitelist_summary()
+
+    def set_enforce_baseline(self, enabled: bool) -> dict[str, Any]:
+        self.enforce_baseline = bool(enabled)
+        return self.get_whitelist_summary()
+
+    def get_whitelist_summary(self) -> dict[str, Any]:
+        return {
+            "enforce_baseline": self.enforce_baseline,
+            "entries": list(self._whitelist.values()),
+        }
+
+    def reset(self) -> None:
+        """Clear collected metrics, devices, presence history, and alerts (keeps whitelist)."""
+        self._adv_timestamps.clear()
+        self._per_mac_window.clear()
+        self._name_macs.clear()
+        self._devices.clear()
+        self._rssi_history.clear()
+        self._interval_samples.clear()
+        self._last_pkt_ts.clear()
+        self._presence_events.clear()
+        self._tracker_first_seen.clear()
+        self._ota_first_seen.clear()
+        self._fingerprint_macs.clear()
+        self._alerts.clear()
+        self._last_fired.clear()
+        self._total_packets = 0
+        self.replay_mode = False
+        self.last_error = None
+
+    def set_thresholds(
+        self,
+        *,
+        flood_threshold: int | None = None,
+        mac_burst_threshold: int | None = None,
+    ) -> dict[str, Any]:
+        if flood_threshold is not None:
+            self.config.total_adv_flood_threshold = max(10, int(flood_threshold))
+        if mac_burst_threshold is not None:
+            self.config.per_mac_burst_threshold = max(5, int(mac_burst_threshold))
+        self._calibration["flood_threshold"] = self.config.total_adv_flood_threshold
+        self._calibration["mac_burst_threshold"] = self.config.per_mac_burst_threshold
+        return self._calibration
+
+    async def calibrate_baseline(self, duration_s: float = 8.0) -> dict[str, Any]:
+        """Sample ambient BLE air traffic to auto-tune flood thresholds and avoid false alerts."""
+        if not self.running:
+            await self.start()
+
+        clamped = max(3.0, min(duration_s, 20.0))
+        steps = max(2, int(clamped / 0.5))
+        peak_window = 0
+        peak_mac_window = 0
+        pps_samples: list[float] = []
+
+        for _ in range(steps):
+            await asyncio.sleep(0.5)
+            now = time.time()
+            self._prune(now)
+            win_len = len(self._adv_timestamps)
+            peak_window = max(peak_window, win_len)
+            pps_samples.append(win_len / max(self.config.window_seconds, 0.1))
+            for dq in self._per_mac_window.values():
+                peak_mac_window = max(peak_mac_window, len(dq))
+
+        avg_pps = round(sum(pps_samples) / len(pps_samples), 2) if pps_samples else 0.0
+        new_flood = max(90, int(round(peak_window * 2.2)))
+        new_mac_burst = max(20, int(round(peak_mac_window * 2.5)))
+
+        self.config.total_adv_flood_threshold = new_flood
+        self.config.per_mac_burst_threshold = new_mac_burst
+        self._alerts.clear()
+        self._last_fired.clear()
+
+        self._calibration = {
+            "calibrated": True,
+            "baseline_pps": avg_pps,
+            "peak_3s_window": peak_window,
+            "flood_threshold": new_flood,
+            "mac_burst_threshold": new_mac_burst,
+        }
+        return self._calibration
+
+    def start_recording(self, label: str = "") -> dict[str, Any]:
+        """Start recording live dissected advertisements to a .jsonl session file."""
+        self.stop_recording()
+        self.sessions_dir.mkdir(parents=True, exist_ok=True)
+        ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in label)[:24].strip("_")
+        fname = f"air_{ts_str}_{slug}.jsonl" if slug else f"air_{ts_str}.jsonl"
+        path = self.sessions_dir / fname
+        self._recording_fh = path.open("w", encoding="utf-8")
+        self._recording_path = path
+        self._recorded_count = 0
+        return self.get_recording_status()
+
+    def stop_recording(self) -> dict[str, Any]:
+        """Close the active .jsonl recording file cleanly."""
+        if self._recording_fh is not None:
+            try:
+                self._recording_fh.flush()
+                self._recording_fh.close()
+            except Exception:
+                pass
+            self._recording_fh = None
+        return self.get_recording_status()
+
+    def get_recording_status(self) -> dict[str, Any]:
+        return {
+            "recording": self._recording_fh is not None,
+            "file": self._recording_path.name if self._recording_path else None,
+            "recorded_events": self._recorded_count,
+        }
+
+    def list_recorded_sessions(self) -> list[dict[str, Any]]:
+        if not self.sessions_dir.exists():
+            return []
+        sessions: list[dict[str, Any]] = []
+        for path in sorted(self.sessions_dir.glob("*.jsonl"), reverse=True):
+            try:
+                stat = path.stat()
+                sessions.append(
+                    {
+                        "filename": path.name,
+                        "size_bytes": stat.st_size,
+                        "modified_at": datetime.fromtimestamp(stat.st_mtime).strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        ),
+                    }
+                )
+            except Exception:
+                continue
+        return sessions
+
+    async def replay_session_file(self, filename: str) -> dict[str, Any]:
+        """Load a recorded .jsonl air session into WIDS for forensic analysis/replay."""
+        safe_name = Path(filename).name
+        target = self.sessions_dir / safe_name
+        if not target.exists():
+            raise FileNotFoundError(f"Không tìm thấy file phiên '{safe_name}'.")
+
+        await self.stop()
+        self.stop_recording()
+        self.reset()
+        self.replay_mode = True
+
+        events_loaded = 0
+        last_ts: float | None = None
+        for line in target.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            ts = float(row["ts"])
+            dissected = row["dissected"]
+            self.ingest_dissected(dissected, timestamp=ts)
+            last_ts = ts
+            events_loaded += 1
+
+        return {
+            "filename": safe_name,
+            "events_loaded": events_loaded,
+            "snapshot": self.get_snapshot(now=last_ts),
+        }
+
+    async def start(self) -> None:
+        """Start background BleakScanner listening to real BLE advertisements."""
+        if self.running:
+            return
+        self.replay_mode = False
+        self.last_error = None
+        scanner = BleakScanner(
+            detection_callback=self._on_detection,
+            scanning_mode="active",
+        )
+        try:
+            await scanner.start()
+        except BleakBluetoothNotAvailableError as exc:
+            self.last_error = (
+                "Bluetooth trên Windows đang tắt hoặc chưa sẵn sàng. Bật Bluetooth trong Windows Settings rồi thử lại."
+            )
+            raise BluetoothUnavailableError(self.last_error) from exc
+        self._scanner = scanner
+        self.running = True
+
+    async def stop(self) -> None:
+        """Stop background real-air scanning cleanly."""
+        if self._scanner is not None:
+            try:
+                await self._scanner.stop()
+            except Exception:
+                pass
+            self._scanner = None
+        self.running = False
+
+    def _on_detection(self, ble_dev: BLEDevice, adv: AdvertisementData) -> None:
+        dissected = dissect_advertisement(ble_dev.address, ble_dev.name, adv)
+        self.ingest_dissected(dissected)
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self.config.window_seconds
+        while self._adv_timestamps and self._adv_timestamps[0][0] < cutoff:
+            self._adv_timestamps.popleft()
+
+        stale_macs: list[str] = []
+        for mac, dq in self._per_mac_window.items():
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if not dq:
+                stale_macs.append(mac)
+        for mac in stale_macs:
+            del self._per_mac_window[mac]
+
+        name_cutoff = now - self.config.name_collision_window_s
+        for name in list(self._name_macs.keys()):
+            mac_map = self._name_macs[name]
+            for mac in [m for m, info in mac_map.items() if info["ts"] < name_cutoff]:
+                del mac_map[mac]
+            if not mac_map:
+                del self._name_macs[name]
+
+    def _fire_alert(
+        self,
+        now: float,
+        dedup_key: str,
+        rule_id: str,
+        severity: str,
+        message: str,
+        details: dict[str, Any],
+    ) -> RealAirAlert | None:
+        prev = self._last_fired.get(dedup_key)
+        if prev is not None and (now - prev) < self.config.alert_cooldown_s:
+            return None
+        self._last_fired[dedup_key] = now
+        alert = RealAirAlert(
+            timestamp=now,
+            rule_id=rule_id,
+            severity=severity,
+            message=message,
+            details=details,
+        )
+        self._alerts.append(alert)
+        return alert
+
+    def _compute_jitter_stats(self, address: str) -> dict[str, Any]:
+        samples = list(self._interval_samples.get(address, []))
+        if len(samples) < 3:
+            return {
+                "avg_interval_ms": None,
+                "jitter_ms": None,
+                "stability": "Đang thu thập",
+            }
+        avg = sum(samples) / len(samples)
+        var = sum((x - avg) ** 2 for x in samples) / len(samples)
+        std = math.sqrt(var)
+        label = (
+            "Ổn định (IoT cố định)"
+            if std < 45.0
+            else "Dao động / Burst"
+        )
+        return {
+            "avg_interval_ms": round(avg, 1),
+            "jitter_ms": round(std, 1),
+            "stability": label,
+        }
+
+    def ingest_advertisement(
+        self,
+        *,
+        address: str,
+        name: str,
+        rssi: int,
+        vendor: str,
+        is_tracker: bool = False,
+        has_hid: bool = False,
+        has_ota: bool = False,
+        has_matter: bool = False,
+        category: str = "Generic BLE",
+        address_type: str = "Unknown",
+        rotates: bool = False,
+        fingerprint_key: str | None = None,
+        privacy_score: int = 0,
+        timestamp: float | None = None,
+    ) -> list[RealAirAlert]:
+        """Simplified ingestion entrypoint for direct ingestion or unit tests."""
+        risk_tags: list[str] = []
+        if is_tracker:
+            risk_tags.append("TRACKER_CANDIDATE")
+        if has_hid:
+            risk_tags.append("HID_SURFACE")
+        if has_ota:
+            risk_tags.append("OTA_EXPOSED")
+        if has_matter:
+            risk_tags.append("MATTER_COMMISSIONING")
+
+        dissected = {
+            "address": address,
+            "name": name or "<Unnamed BLE Device>",
+            "rssi": rssi,
+            "vendor": vendor or "Unknown",
+            "tx_power": None,
+            "address_info": {"address_type": address_type, "rotates": rotates},
+            "ecosystem": {
+                "is_tracker": is_tracker,
+                "has_hid": has_hid,
+                "has_ota": has_ota,
+                "category": category,
+                "frames": [],
+                "risk_tags": risk_tags,
+            },
+            "proximity": {
+                "proximity_zone": "Near (1 - 3m)" if rssi >= -67 else "Far (> 8m)",
+                "estimated_distance_m": None,
+            },
+            "privacy": {
+                "score": privacy_score,
+                "level": "MEDIUM" if privacy_score >= 35 else "LOW",
+            },
+            "fingerprint_key": fingerprint_key,
+        }
+        return self.ingest_dissected(dissected, timestamp=timestamp)
+
+    def ingest_dissected(
+        self,
+        dissected: dict[str, Any],
+        *,
+        timestamp: float | None = None,
+    ) -> list[RealAirAlert]:
+        """Process a dissected BLE advertisement and evaluate WIDS, Behavioral & Privacy rules."""
+        now = time.time() if timestamp is None else timestamp
+        if self._recording_fh is not None:
+            try:
+                compact = dict(dissected)
+                if "raw_adv" in compact:
+                    raw_adv = dict(compact["raw_adv"])
+                    raw_adv["raw_sections"] = []
+                    compact["raw_adv"] = raw_adv
+                self._recording_fh.write(
+                    json.dumps({"ts": now, "dissected": compact}, ensure_ascii=False) + "\n"
+                )
+                self._recorded_count += 1
+            except Exception:
+                pass
+
+        address = str(dissected["address"])
+        norm_addr = address.upper()
+        raw_name = str(dissected.get("name", "")).strip()
+        is_unnamed = raw_name in ("", "<Unnamed>", "<Unnamed BLE Device>")
+        rssi = int(dissected["rssi"])
+        vendor = str(dissected.get("vendor", "Unknown"))
+        eco = dissected.get("ecosystem") or {}
+        risk_tags = set(eco.get("risk_tags") or [])
+        is_tracker = bool(eco.get("is_tracker", False))
+        has_hid = bool(eco.get("has_hid", False)) or ("HID_SURFACE" in risk_tags)
+        has_ota_or_matter = (
+            bool(eco.get("has_ota", False))
+            or ("OTA_EXPOSED" in risk_tags)
+            or ("MATTER_COMMISSIONING" in risk_tags)
+        )
+        addr_info = dissected.get("address_info") or {}
+        wl_entry = self._whitelist.get(norm_addr)
+        is_whitelisted = wl_entry is not None
+
+        self._total_packets += 1
+        self._prune(now)
+
+        # Interval & Jitter calculation
+        prev_pkt = self._last_pkt_ts.get(address)
+        if prev_pkt is not None:
+            dt_ms = (now - prev_pkt) * 1000.0
+            if 15.0 <= dt_ms <= 10000.0:
+                self._interval_samples[address].append(dt_ms)
+        self._last_pkt_ts[address] = now
+        jitter_info = self._compute_jitter_stats(address)
+
+        self._adv_timestamps.append((now, address))
+        self._per_mac_window[address].append(now)
+        self._rssi_history[address].append({"t": round(now, 2), "rssi": rssi})
+
+        entry = self._devices.get(address)
+        display_name = (
+            raw_name
+            if not is_unnamed
+            else (entry["name"] if entry else "<Unnamed BLE Device>")
+        )
+        merged_vendor = (
+            vendor if vendor != "Unknown" or not entry else entry["vendor"]
+        )
+        adv_count = (entry["adv_count"] + 1) if entry else 1
+
+        # Dwell Time & Presence Session Tracking
+        if entry is None:
+            first_seen = now
+            active_start = now
+            accumulated_dwell = 0.0
+            sessions_count = 1
+            if not is_unnamed or rssi >= -65:
+                self._presence_events.appendleft(
+                    {
+                        "timestamp": now,
+                        "event": "APPEARED",
+                        "address": address,
+                        "name": display_name,
+                        "vendor": merged_vendor,
+                        "rssi": rssi,
+                    }
+                )
+        else:
+            first_seen = entry["first_seen"]
+            gap = now - entry["last_seen"]
+            if gap > self.config.presence_gap_s:
+                accumulated_dwell = entry["accumulated_dwell_s"] + max(
+                    0.0, entry["last_seen"] - entry["active_session_start"]
+                )
+                active_start = now
+                sessions_count = entry["sessions_count"] + 1
+                self._presence_events.appendleft(
+                    {
+                        "timestamp": now,
+                        "event": "REAPPEARED",
+                        "address": address,
+                        "name": display_name,
+                        "vendor": merged_vendor,
+                        "rssi": rssi,
+                        "gap_s": round(gap, 1),
+                    }
+                )
+            else:
+                accumulated_dwell = entry["accumulated_dwell_s"]
+                active_start = entry["active_session_start"]
+                sessions_count = entry["sessions_count"]
+
+        dwell_seconds = round(accumulated_dwell + max(0.0, now - active_start), 1)
+        merged_hid = has_hid or (entry.get("has_hid", False) if entry else False)
+        merged_ota = has_ota_or_matter or (entry.get("has_ota", False) if entry else False)
+        merged_tracker = is_tracker or (entry.get("is_tracker", False) if entry else False)
+
+        self._devices[address] = {
+            "address": address,
+            "name": display_name,
+            "vendor": merged_vendor,
+            "rssi": rssi,
+            "tx_power": dissected.get("tx_power"),
+            "adv_count": adv_count,
+            "first_seen": first_seen,
+            "last_seen": now,
+            "active_session_start": active_start,
+            "accumulated_dwell_s": accumulated_dwell,
+            "dwell_seconds": dwell_seconds,
+            "sessions_count": sessions_count,
+            "whitelisted": is_whitelisted,
+            "category": eco.get("category", "Generic BLE"),
+            "is_tracker": merged_tracker,
+            "has_hid": merged_hid,
+            "has_ota": merged_ota,
+            "frames": eco.get("frames", []) or (entry.get("frames", []) if entry else []),
+            "risk_tags": list(risk_tags),
+            "address_type": addr_info.get("address_type", "Unknown"),
+            "rotates": bool(addr_info.get("rotates", False)),
+            "proximity_zone": (dissected.get("proximity") or {}).get("proximity_zone", "-"),
+            "estimated_distance_m": (dissected.get("proximity") or {}).get("estimated_distance_m"),
+            "privacy_score": (dissected.get("privacy") or {}).get("score", 0),
+            "privacy_level": (dissected.get("privacy") or {}).get("level", "LOW"),
+            **jitter_info,
+        }
+
+        fp_key = dissected.get("fingerprint_key")
+        if fp_key:
+            prev_fp = self._fingerprint_macs[fp_key].get(address)
+            self._fingerprint_macs[fp_key][address] = {
+                "address": address,
+                "name": display_name,
+                "vendor": merged_vendor,
+                "address_type": addr_info.get("address_type", "Unknown"),
+                "rotates": bool(addr_info.get("rotates", False)),
+                "first_seen": prev_fp["first_seen"] if prev_fp else now,
+                "last_seen": now,
+                "last_rssi": rssi,
+            }
+
+        fired: list[RealAirAlert] = []
+
+        # Rule 1: Excessive total ambient BLE advertisement flood.
+        if len(self._adv_timestamps) > self.config.total_adv_flood_threshold:
+            alert = self._fire_alert(
+                now,
+                "REAL_ADV_FLOOD",
+                "REAL_ADV_FLOOD_BURST",
+                "HIGH",
+                f"Lưu lượng quảng bá BLE tăng đột biến: {len(self._adv_timestamps)} gói / {self.config.window_seconds:.0f}s",
+                {"adv_count_window": len(self._adv_timestamps)},
+            )
+            if alert:
+                fired.append(alert)
+
+        # Rule 2: Single MAC transmitting advertisements at abnormally high burst rate.
+        mac_rate = len(self._per_mac_window[address])
+        if mac_rate > self.config.per_mac_burst_threshold:
+            alert = self._fire_alert(
+                now,
+                f"MAC_BURST:{address}",
+                "DEVICE_BEACON_RATE_SPIKE",
+                "MEDIUM",
+                f"Thiết bị {display_name} ({address}) bắn dồn dập {mac_rate} gói trong {self.config.window_seconds:.0f}s",
+                {"address": address, "name": display_name, "vendor": merged_vendor, "count_window": mac_rate},
+            )
+            if alert:
+                fired.append(alert)
+
+        # Rule 3: Same explicit Local Name advertised by multiple distinct MAC addresses.
+        if not is_unnamed:
+            self._name_macs[raw_name][address] = {"ts": now, "vendor": merged_vendor}
+            if len(self._name_macs[raw_name]) >= 2:
+                distinct_macs = sorted(self._name_macs[raw_name].keys())
+                distinct_vendors = sorted(
+                    {
+                        v["vendor"]
+                        for v in self._name_macs[raw_name].values()
+                        if v["vendor"] != "Unknown"
+                    }
+                )
+                vendor_mismatch = len(distinct_vendors) >= 2
+                severity = "CRITICAL" if vendor_mismatch else "HIGH"
+                msg = (
+                    f"Cảnh báo Evil Twin lệch hãng: Tên '{raw_name}' phát từ {len(distinct_macs)} MAC thuộc {distinct_vendors}"
+                    if vendor_mismatch
+                    else f"Trùng tên thiết bị (Name Collision): '{raw_name}' phát từ {len(distinct_macs)} MAC khác nhau"
+                )
+                alert = self._fire_alert(
+                    now,
+                    f"DUP_NAME:{raw_name}",
+                    "DUPLICATE_NAME_COLLISION",
+                    severity,
+                    msg,
+                    {
+                        "address": address,
+                        "name": raw_name,
+                        "macs": distinct_macs,
+                        "vendors": distinct_vendors,
+                        "vendor_mismatch": vendor_mismatch,
+                    },
+                )
+                if alert:
+                    fired.append(alert)
+
+        # Rule 4: Whitelisted device vendor mismatch or unknown baseline violation.
+        if is_whitelisted and wl_entry:
+            expected_v = str(wl_entry.get("expected_vendor", "")).strip()
+            if expected_v and merged_vendor != "Unknown" and expected_v != merged_vendor:
+                alert = self._fire_alert(
+                    now,
+                    f"WL_VENDOR:{norm_addr}",
+                    "WHITELIST_VENDOR_MISMATCH",
+                    "HIGH",
+                    f"MAC trong Whitelist {address} bị đổi Vendor từ '{expected_v}' sang '{merged_vendor}'",
+                    {"address": address, "expected_vendor": expected_v, "observed_vendor": merged_vendor},
+                )
+                if alert:
+                    fired.append(alert)
+        elif (
+            self.enforce_baseline
+            and rssi >= self.config.baseline_unknown_rssi_threshold
+        ):
+            sev = "HIGH" if rssi >= -50 else "MEDIUM"
+            alert = self._fire_alert(
+                now,
+                f"BASELINE_UNKNOWN:{norm_addr}",
+                "BASELINE_UNAUTHORIZED_DEVICE",
+                sev,
+                f"Thiết bị lạ ngoài Whitelist ở gần: {display_name} ({address}) tại {rssi} dBm",
+                {"address": address, "name": display_name, "vendor": merged_vendor, "rssi": rssi},
+            )
+            if alert:
+                fired.append(alert)
+
+        # Rule 5: Non-whitelisted Tracker persistence (Anti-Stalking detection).
+        if merged_tracker and not is_whitelisted:
+            t_first = self._tracker_first_seen.setdefault(address, now)
+            duration_s = now - t_first
+            if (
+                adv_count >= self.config.tracker_min_packets
+                and duration_s >= self.config.tracker_min_duration_s
+                and rssi >= self.config.tracker_rssi_threshold
+            ):
+                alert = self._fire_alert(
+                    now,
+                    f"TRACKER:{address}",
+                    "ROGUE_TRACKER_PERSISTENCE",
+                    "HIGH",
+                    f"Tracker lạ ({merged_vendor}) {address} bám liên tục {duration_s:.0f}s tại {rssi} dBm",
+                    {
+                        "address": address,
+                        "name": display_name,
+                        "vendor": merged_vendor,
+                        "frames": self._devices[address]["frames"],
+                        "duration_s": round(duration_s, 1),
+                        "rssi": rssi,
+                    },
+                )
+                if alert:
+                    fired.append(alert)
+
+        # Rule 6: BadBLE HID over GATT Watchdog (close unknown HID keyboard/mouse).
+        if merged_hid and not is_whitelisted and rssi >= self.config.badble_hid_rssi_threshold:
+            alert = self._fire_alert(
+                now,
+                f"BADBLE_HID:{address}",
+                "BADBLE_HID_WATCHDOG",
+                "HIGH",
+                f"Cảnh báo BadBLE HID: Thiết bị {display_name} ({address}) phát dịch vụ Bàn phím/Chuột (0x1812) ở gần ({rssi} dBm)",
+                {"address": address, "name": display_name, "vendor": merged_vendor, "rssi": rssi},
+            )
+            if alert:
+                fired.append(alert)
+
+        # Rule 7: Persistent Open-OTA / Matter Commissioning Watchdog.
+        if merged_ota and not is_whitelisted:
+            o_first = self._ota_first_seen.setdefault(address, now)
+            o_dur = now - o_first
+            if adv_count >= self.config.ota_min_packets and o_dur >= self.config.ota_min_duration_s:
+                alert = self._fire_alert(
+                    now,
+                    f"OPEN_OTA:{address}",
+                    "OPEN_OTA_OR_COMMISSIONING_EXPOSURE",
+                    "MEDIUM",
+                    f"Cổng OTA/Commissioning đang mở công khai: {display_name} ({address}) trong {o_dur:.0f}s ({rssi} dBm)",
+                    {"address": address, "name": display_name, "vendor": merged_vendor, "rssi": rssi},
+                )
+                if alert:
+                    fired.append(alert)
+
+        # Rule 8: Very strong close-proximity BLE signal from non-whitelisted device.
+        if not is_whitelisted and rssi >= self.config.proximity_rssi_threshold:
+            alert = self._fire_alert(
+                now,
+                f"PROX:{address}",
+                "PROXIMITY_HIGH_RSSI_ALERT",
+                "LOW",
+                f"Bộ phát BLE ở rất sát laptop: {display_name} ({address}) tại {rssi} dBm",
+                {"address": address, "name": display_name, "vendor": merged_vendor, "rssi": rssi},
+            )
+            if alert:
+                fired.append(alert)
+
+        return fired
+
+    def get_privacy_groups(self) -> list[dict[str, Any]]:
+        """Return correlated MAC groups distinguishing handover rotation vs shared profile."""
+        groups: list[dict[str, Any]] = []
+        for fp_key, mac_map in self._fingerprint_macs.items():
+            if len(mac_map) < 2:
+                continue
+            members = sorted(mac_map.values(), key=lambda m: m["first_seen"])
+            handover_match = False
+            for idx in range(len(members) - 1):
+                prev_m = members[idx]
+                next_m = members[idx + 1]
+                overlap_s = prev_m["last_seen"] - next_m["first_seen"]
+                rssi_diff = abs(prev_m["last_rssi"] - next_m["last_rssi"])
+                if overlap_s <= 3.0 and rssi_diff <= 10:
+                    handover_match = True
+                    break
+
+            corr_type = (
+                "LIKELY_SAME_PHYSICAL_DEVICE"
+                if handover_match
+                else "SAME_ECOSYSTEM_PROFILE"
+            )
+            corr_label = (
+                "Khả năng cao cùng thiết bị xoay MAC"
+                if handover_match
+                else "Cùng loại dịch vụ/hãng"
+            )
+            groups.append(
+                {
+                    "fingerprint_key": fp_key,
+                    "vendor": members[0]["vendor"],
+                    "mac_count": len(members),
+                    "macs": [m["address"] for m in members],
+                    "names": sorted({m["name"] for m in members}),
+                    "has_rotating_mac": any(m["rotates"] for m in members),
+                    "correlation_type": corr_type,
+                    "correlation_label": corr_label,
+                }
+            )
+        groups.sort(
+            key=lambda g: (
+                1 if g["correlation_type"] == "LIKELY_SAME_PHYSICAL_DEVICE" else 0,
+                g["mac_count"],
+            ),
+            reverse=True,
+        )
+        return groups
+
+    def get_snapshot(
+        self,
+        now: float | None = None,
+        watch_address: str | None = None,
+    ) -> dict[str, Any]:
+        """Return live real-air metrics, radar devices, presence timeline, privacy groups, and alerts."""
+        ts = time.time() if now is None else now
+        self._prune(ts)
+        win = max(self.config.window_seconds, 0.1)
+        adv_pps = round(len(self._adv_timestamps) / win, 2)
+        recent_devices = sorted(
+            self._devices.values(),
+            key=lambda d: (d["last_seen"], d["rssi"]),
+            reverse=True,
+        )[:120]
+
+        watched_history: list[dict[str, Any]] = []
+        if watch_address:
+            dq = self._rssi_history.get(watch_address)
+            if dq is None:
+                for addr, hist in self._rssi_history.items():
+                    if addr.upper() == watch_address.upper():
+                        dq = hist
+                        break
+            if dq is not None:
+                watched_history = list(dq)
+
+        return {
+            "running": self.running,
+            "replay_mode": self.replay_mode,
+            "last_error": self.last_error,
+            "adv_pps": adv_pps,
+            "unique_macs_window": len(self._per_mac_window),
+            "total_devices_seen": len(self._devices),
+            "total_packets": self._total_packets,
+            "alert_count": len(self._alerts),
+            "calibration": dict(self._calibration),
+            "recording": self.get_recording_status(),
+            "whitelist": self.get_whitelist_summary(),
+            "privacy_groups": self.get_privacy_groups(),
+            "presence_events": list(self._presence_events)[:40],
+            "watched_address": watch_address,
+            "watched_rssi_history": watched_history,
+            "devices": recent_devices,
+            "alerts": [a.to_dict() for a in reversed(self._alerts[-50:])],
+        }
+
+    def export_devices_csv(self) -> str:
+        """Export observed real-air devices including dwell time and jitter stats as CSV."""
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(
+            [
+                "address",
+                "name",
+                "vendor",
+                "address_type",
+                "category",
+                "rssi_dbm",
+                "tx_power_dbm",
+                "estimated_distance_m",
+                "privacy_score",
+                "whitelisted",
+                "adv_count",
+                "avg_interval_ms",
+                "jitter_ms",
+                "dwell_seconds",
+                "sessions_count",
+                "frames",
+            ]
+        )
+        for dev in sorted(self._devices.values(), key=lambda d: d["rssi"], reverse=True):
+            writer.writerow(
+                [
+                    dev["address"],
+                    dev["name"],
+                    dev["vendor"],
+                    dev["address_type"],
+                    dev["category"],
+                    dev["rssi"],
+                    dev["tx_power"] if dev["tx_power"] is not None else "",
+                    dev["estimated_distance_m"] if dev["estimated_distance_m"] is not None else "",
+                    dev["privacy_score"],
+                    dev["whitelisted"],
+                    dev["adv_count"],
+                    dev.get("avg_interval_ms") if dev.get("avg_interval_ms") is not None else "",
+                    dev.get("jitter_ms") if dev.get("jitter_ms") is not None else "",
+                    dev.get("dwell_seconds", 0),
+                    dev.get("sessions_count", 1),
+                    "; ".join(dev.get("frames", [])),
+                ]
+            )
+        return buf.getvalue()

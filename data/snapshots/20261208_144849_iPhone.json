@@ -1,0 +1,1059 @@
+{
+  "snapshot_id": "20261208_144849_iPhone",
+  "label": "iPhone (14:48:49)",
+  "saved_at": "2026-12-08 14:48:49",
+  "report": {
+    "address": "62:20:8B:D3:DD:24",
+    "name": "iPhone",
+    "mtu_size": 527,
+    "summary": {
+      "services": 11,
+      "characteristics": 19,
+      "readable_allowed": 7,
+      "read_protected": 4,
+      "writable": 8,
+      "notifiable": 11
+    },
+    "gatt_tree": [
+      {
+        "uuid": "00001800-0000-1000-8000-00805f9b34fb",
+        "label": "Generic Access Profile",
+        "handle": "0x1",
+        "characteristics": [
+          {
+            "uuid": "00002a00-0000-1000-8000-00805f9b34fb",
+            "label": "Device Name",
+            "handle": "0x2",
+            "properties": [
+              "read"
+            ],
+            "descriptors": [],
+            "read_status": "ALLOWED",
+            "preview": "iPhone",
+            "decoded": {
+              "preview": "iPhone",
+              "smart_decoded": null,
+              "utf8": "iPhone",
+              "is_ascii": true,
+              "hex": "0x6950686f6e65",
+              "length": 6,
+              "ints": {}
+            }
+          },
+          {
+            "uuid": "00002a01-0000-1000-8000-00805f9b34fb",
+            "label": "Appearance",
+            "handle": "0x4",
+            "properties": [
+              "read"
+            ],
+            "descriptors": [],
+            "read_status": "ALLOWED",
+            "preview": "Generic Phone",
+            "decoded": {
+              "preview": "Generic Phone",
+              "smart_decoded": "Generic Phone",
+              "utf8": "@",
+              "is_ascii": true,
+              "hex": "0x4000",
+              "length": 2,
+              "ints": {
+                "uint16_le": 64,
+                "int16_le": 64
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "00001801-0000-1000-8000-00805f9b34fb",
+        "label": "Generic Attribute Profile",
+        "handle": "0x6",
+        "characteristics": [
+          {
+            "uuid": "00002a05-0000-1000-8000-00805f9b34fb",
+            "label": "Service Changed",
+            "handle": "0x7",
+            "properties": [
+              "indicate"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x9",
+                "preview": "Indicate=ON"
+              }
+            ],
+            "read_status": "NOT_READABLE",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "0000180a-0000-1000-8000-00805f9b34fb",
+        "label": "Device Information",
+        "handle": "0xa",
+        "characteristics": [
+          {
+            "uuid": "00002a29-0000-1000-8000-00805f9b34fb",
+            "label": "Manufacturer Name String",
+            "handle": "0xb",
+            "properties": [
+              "read"
+            ],
+            "descriptors": [],
+            "read_status": "ALLOWED",
+            "preview": "Apple Inc.",
+            "decoded": {
+              "preview": "Apple Inc.",
+              "smart_decoded": null,
+              "utf8": "Apple Inc.",
+              "is_ascii": true,
+              "hex": "0x4170706c6520496e632e",
+              "length": 10,
+              "ints": {}
+            }
+          },
+          {
+            "uuid": "00002a24-0000-1000-8000-00805f9b34fb",
+            "label": "Model Number String",
+            "handle": "0xd",
+            "properties": [
+              "read"
+            ],
+            "descriptors": [],
+            "read_status": "ALLOWED",
+            "preview": "iPhone15,3",
+            "decoded": {
+              "preview": "iPhone15,3",
+              "smart_decoded": null,
+              "utf8": "iPhone15,3",
+              "is_ascii": true,
+              "hex": "0x6950686f6e6531352c33",
+              "length": 10,
+              "ints": {}
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "d0611e78-bbb4-4591-a5f8-487910ae4366",
+        "label": "Apple Continuity Service",
+        "handle": "0xf",
+        "characteristics": [
+          {
+            "uuid": "8667556c-9a37-4c91-84ed-54ee27d90049",
+            "label": "Apple Continuity Characteristic",
+            "handle": "0x10",
+            "properties": [
+              "reliable-write",
+              "write",
+              "extended-properties",
+              "notify"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002900-0000-1000-8000-00805f9b34fb",
+                "label": "Characteristic Extended Properties",
+                "handle": "0x12",
+                "preview": ""
+              },
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x13",
+                "preview": "Notify/Indicate=OFF"
+              }
+            ],
+            "read_status": "NOT_READABLE",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "9fa480e0-4967-4542-9390-d343dc5d04ae",
+        "label": "Apple Nearby Service",
+        "handle": "0x14",
+        "characteristics": [
+          {
+            "uuid": "af0badb1-5b99-43cd-917a-a77bc549e3cc",
+            "label": "Nearby Characteristic",
+            "handle": "0x15",
+            "properties": [
+              "reliable-write",
+              "write",
+              "extended-properties",
+              "notify"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002900-0000-1000-8000-00805f9b34fb",
+                "label": "Characteristic Extended Properties",
+                "handle": "0x17",
+                "preview": ""
+              },
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x18",
+                "preview": "Notify/Indicate=OFF"
+              }
+            ],
+            "read_status": "NOT_READABLE",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "0000180f-0000-1000-8000-00805f9b34fb",
+        "label": "Battery Service",
+        "handle": "0x25",
+        "characteristics": [
+          {
+            "uuid": "00002a19-0000-1000-8000-00805f9b34fb",
+            "label": "Battery Level",
+            "handle": "0x26",
+            "properties": [
+              "read",
+              "notify"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x28",
+                "preview": "Notify/Indicate=OFF"
+              }
+            ],
+            "read_status": "PROTECTED (INSUFFICIENT_AUTHENTICATION (0x05))",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "00001805-0000-1000-8000-00805f9b34fb",
+        "label": "Current Time Service",
+        "handle": "0x29",
+        "characteristics": [
+          {
+            "uuid": "00002a2b-0000-1000-8000-00805f9b34fb",
+            "label": "Current Time",
+            "handle": "0x2a",
+            "properties": [
+              "read",
+              "notify"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x2c",
+                "preview": "Notify/Indicate=OFF"
+              }
+            ],
+            "read_status": "PROTECTED (INSUFFICIENT_AUTHENTICATION (0x05))",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          },
+          {
+            "uuid": "00002a0f-0000-1000-8000-00805f9b34fb",
+            "label": "Local Time Information",
+            "handle": "0x2d",
+            "properties": [
+              "read"
+            ],
+            "descriptors": [],
+            "read_status": "PROTECTED (INSUFFICIENT_AUTHENTICATION (0x05))",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "7905f431-b5ce-4e99-a40f-4b1e122d00d0",
+        "label": "Apple Notification Center Service",
+        "handle": "0x2f",
+        "characteristics": [
+          {
+            "uuid": "69d1d8f3-45e1-49a8-9821-9bbdfdaad9d9",
+            "label": "Control Point",
+            "handle": "0x30",
+            "properties": [
+              "reliable-write",
+              "write",
+              "extended-properties"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002900-0000-1000-8000-00805f9b34fb",
+                "label": "Characteristic Extended Properties",
+                "handle": "0x32",
+                "preview": ""
+              }
+            ],
+            "read_status": "NOT_READABLE",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          },
+          {
+            "uuid": "9fbf120d-6301-42d9-8c58-25e699a21dbd",
+            "label": "Notification Source",
+            "handle": "0x33",
+            "properties": [
+              "notify"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x35",
+                "preview": "Notify/Indicate=OFF"
+              }
+            ],
+            "read_status": "NOT_READABLE",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          },
+          {
+            "uuid": "22eac6e9-24d6-4bb5-be44-b36ace7c7bfb",
+            "label": "Data Source",
+            "handle": "0x36",
+            "properties": [
+              "notify"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x38",
+                "preview": "Notify/Indicate=OFF"
+              }
+            ],
+            "read_status": "NOT_READABLE",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "89d3502b-0f36-433a-8ef4-c502ad55f8dc",
+        "label": "Apple Media Service",
+        "handle": "0x39",
+        "characteristics": [
+          {
+            "uuid": "9b3c81d8-57b1-4a8a-b8df-0e56f7ca51c2",
+            "label": "Remote Command",
+            "handle": "0x3a",
+            "properties": [
+              "reliable-write",
+              "write",
+              "extended-properties",
+              "notify"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002900-0000-1000-8000-00805f9b34fb",
+                "label": "Characteristic Extended Properties",
+                "handle": "0x3c",
+                "preview": ""
+              },
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x3d",
+                "preview": "Notify/Indicate=OFF"
+              }
+            ],
+            "read_status": "NOT_READABLE",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          },
+          {
+            "uuid": "2f7cabce-808d-411f-9a0c-bb92ba96c102",
+            "label": "Entity Update",
+            "handle": "0x3e",
+            "properties": [
+              "reliable-write",
+              "write",
+              "extended-properties",
+              "notify"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002900-0000-1000-8000-00805f9b34fb",
+                "label": "Characteristic Extended Properties",
+                "handle": "0x40",
+                "preview": ""
+              },
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x41",
+                "preview": "Notify/Indicate=OFF"
+              }
+            ],
+            "read_status": "NOT_READABLE",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          },
+          {
+            "uuid": "c6b2f38c-23ab-46d8-a6ab-a3a870bbd5d7",
+            "label": "Entity Attribute",
+            "handle": "0x42",
+            "properties": [
+              "reliable-write",
+              "write",
+              "read",
+              "extended-properties"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002900-0000-1000-8000-00805f9b34fb",
+                "label": "Characteristic Extended Properties",
+                "handle": "0x44",
+                "preview": ""
+              }
+            ],
+            "read_status": "PROTECTED (INSUFFICIENT_AUTHENTICATION (0x05))",
+            "preview": "",
+            "decoded": {
+              "preview": "",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "",
+              "length": 0,
+              "ints": {}
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "00001111-0000-1000-8000-00805f9b34fb",
+        "label": "Fax",
+        "handle": "0x45",
+        "characteristics": [
+          {
+            "uuid": "00002222-0000-1000-8000-00805f9b34fb",
+            "label": "Vendor specific",
+            "handle": "0x46",
+            "properties": [
+              "read"
+            ],
+            "descriptors": [],
+            "read_status": "ALLOWED",
+            "preview": "0xffff0000f0f0f0f0",
+            "decoded": {
+              "preview": "0xffff0000f0f0f0f0",
+              "smart_decoded": null,
+              "utf8": "",
+              "is_ascii": false,
+              "hex": "0xffff0000f0f0f0f0",
+              "length": 8,
+              "ints": {}
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "273d3070-d829-4c2a-9363-eeab5e841784",
+        "label": "273d3070-d829-4c2a-9363-eeab5e841784",
+        "handle": "0x48",
+        "characteristics": [
+          {
+            "uuid": "2d6f19d7-01a7-45e9-a5e2-2b48e3664de1",
+            "label": "2d6f19d7-01a7-45e9-a5e2-2b48e3664de1",
+            "handle": "0x49",
+            "properties": [
+              "extended-properties",
+              "reliable-write",
+              "read",
+              "indicate",
+              "write-without-response",
+              "write",
+              "notify"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002900-0000-1000-8000-00805f9b34fb",
+                "label": "Characteristic Extended Properties",
+                "handle": "0x4b",
+                "preview": ""
+              },
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x4c",
+                "preview": "Notify/Indicate=OFF"
+              }
+            ],
+            "read_status": "ALLOWED",
+            "preview": "test",
+            "decoded": {
+              "preview": "test",
+              "smart_decoded": null,
+              "utf8": "test",
+              "is_ascii": true,
+              "hex": "0x74657374",
+              "length": 4,
+              "ints": {
+                "uint32_le": 1953719668
+              }
+            }
+          },
+          {
+            "uuid": "fec86c2a-354d-4cc0-ab20-39b7e9c00bb4",
+            "label": "fec86c2a-354d-4cc0-ab20-39b7e9c00bb4",
+            "handle": "0x4d",
+            "properties": [
+              "extended-properties",
+              "reliable-write",
+              "read",
+              "indicate",
+              "write-without-response",
+              "write",
+              "notify"
+            ],
+            "descriptors": [
+              {
+                "uuid": "00002900-0000-1000-8000-00805f9b34fb",
+                "label": "Characteristic Extended Properties",
+                "handle": "0x4f",
+                "preview": ""
+              },
+              {
+                "uuid": "00002902-0000-1000-8000-00805f9b34fb",
+                "label": "Client Characteristic Configuration",
+                "handle": "0x50",
+                "preview": "Notify/Indicate=OFF"
+              }
+            ],
+            "read_status": "ALLOWED",
+            "preview": "test",
+            "decoded": {
+              "preview": "test",
+              "smart_decoded": null,
+              "utf8": "test",
+              "is_ascii": true,
+              "hex": "0x74657374",
+              "length": 4,
+              "ints": {
+                "uint32_le": 1953719668
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "read_samples": [
+      {
+        "uuid": "00002a00-0000-1000-8000-00805f9b34fb",
+        "label": "Device Name",
+        "status": "ALLOWED",
+        "preview": "iPhone",
+        "hex": "0x6950686f6e65",
+        "length": 6
+      },
+      {
+        "uuid": "00002a01-0000-1000-8000-00805f9b34fb",
+        "label": "Appearance",
+        "status": "ALLOWED",
+        "preview": "Generic Phone",
+        "hex": "0x4000",
+        "length": 2
+      },
+      {
+        "uuid": "00002a29-0000-1000-8000-00805f9b34fb",
+        "label": "Manufacturer Name String",
+        "status": "ALLOWED",
+        "preview": "Apple Inc.",
+        "hex": "0x4170706c6520496e632e",
+        "length": 10
+      },
+      {
+        "uuid": "00002a24-0000-1000-8000-00805f9b34fb",
+        "label": "Model Number String",
+        "status": "ALLOWED",
+        "preview": "iPhone15,3",
+        "hex": "0x6950686f6e6531352c33",
+        "length": 10
+      },
+      {
+        "uuid": "00002a19-0000-1000-8000-00805f9b34fb",
+        "label": "Battery Level",
+        "status": "PROTECTED (INSUFFICIENT_AUTHENTICATION (0x05))",
+        "preview": "",
+        "hex": "",
+        "length": 0
+      },
+      {
+        "uuid": "00002a2b-0000-1000-8000-00805f9b34fb",
+        "label": "Current Time",
+        "status": "PROTECTED (INSUFFICIENT_AUTHENTICATION (0x05))",
+        "preview": "",
+        "hex": "",
+        "length": 0
+      },
+      {
+        "uuid": "00002a0f-0000-1000-8000-00805f9b34fb",
+        "label": "Local Time Information",
+        "status": "PROTECTED (INSUFFICIENT_AUTHENTICATION (0x05))",
+        "preview": "",
+        "hex": "",
+        "length": 0
+      },
+      {
+        "uuid": "c6b2f38c-23ab-46d8-a6ab-a3a870bbd5d7",
+        "label": "Entity Attribute",
+        "status": "PROTECTED (INSUFFICIENT_AUTHENTICATION (0x05))",
+        "preview": "",
+        "hex": "",
+        "length": 0
+      },
+      {
+        "uuid": "00002222-0000-1000-8000-00805f9b34fb",
+        "label": "Vendor specific",
+        "status": "ALLOWED",
+        "preview": "0xffff0000f0f0f0f0",
+        "hex": "0xffff0000f0f0f0f0",
+        "length": 8
+      },
+      {
+        "uuid": "2d6f19d7-01a7-45e9-a5e2-2b48e3664de1",
+        "label": "2d6f19d7-01a7-45e9-a5e2-2b48e3664de1",
+        "status": "ALLOWED",
+        "preview": "123",
+        "hex": "0x313233",
+        "length": 3
+      },
+      {
+        "uuid": "fec86c2a-354d-4cc0-ab20-39b7e9c00bb4",
+        "label": "fec86c2a-354d-4cc0-ab20-39b7e9c00bb4",
+        "status": "ALLOWED",
+        "preview": "test",
+        "hex": "0x74657374",
+        "length": 4
+      }
+    ],
+    "findings": [
+      {
+        "finding_id": "REAL-GATT-DEVICE-FINGERPRINT",
+        "title": "Unauthenticated Device Metadata Exposed (Manufacturer Name String)",
+        "severity": "LOW",
+        "characteristic_uuid": "00002a29-0000-1000-8000-00805f9b34fb",
+        "evidence": "Device Information 'Manufacturer Name String' readable as 'Apple Inc.'.",
+        "impact": "Exposes hardware/model/firmware identifiers useful for device & CVE fingerprinting.",
+        "remediation": "Restrict sensitive serial/firmware revision characteristics if privacy is required.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-DEVICE-FINGERPRINT",
+        "title": "Unauthenticated Device Metadata Exposed (Model Number String)",
+        "severity": "LOW",
+        "characteristic_uuid": "00002a24-0000-1000-8000-00805f9b34fb",
+        "evidence": "Device Information 'Model Number String' readable as 'iPhone15,3'.",
+        "impact": "Exposes hardware/model/firmware identifiers useful for device & CVE fingerprinting.",
+        "remediation": "Restrict sensitive serial/firmware revision characteristics if privacy is required.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-WRITABLE-SURFACE",
+        "title": "Custom Writable Characteristic Present (Apple Continuity Characteristic)",
+        "severity": "MEDIUM",
+        "characteristic_uuid": "8667556c-9a37-4c91-84ed-54ee27d90049",
+        "evidence": "Properties=reliable-write, write, extended-properties, notify on service 'Apple Continuity Service'. Not written during safe non-destructive audit.",
+        "impact": "Writable custom endpoints must enforce pairing/encryption and strict input length validation.",
+        "remediation": "Verify link encryption/authentication requirement and strict payload bounds in firmware.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-WRITABLE-SURFACE",
+        "title": "Custom Writable Characteristic Present (Nearby Characteristic)",
+        "severity": "MEDIUM",
+        "characteristic_uuid": "af0badb1-5b99-43cd-917a-a77bc549e3cc",
+        "evidence": "Properties=reliable-write, write, extended-properties, notify on service 'Apple Nearby Service'. Not written during safe non-destructive audit.",
+        "impact": "Writable custom endpoints must enforce pairing/encryption and strict input length validation.",
+        "remediation": "Verify link encryption/authentication requirement and strict payload bounds in firmware.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-WRITABLE-SURFACE",
+        "title": "Custom Writable Characteristic Present (Control Point)",
+        "severity": "MEDIUM",
+        "characteristic_uuid": "69d1d8f3-45e1-49a8-9821-9bbdfdaad9d9",
+        "evidence": "Properties=reliable-write, write, extended-properties on service 'Apple Notification Center Service'. Not written during safe non-destructive audit.",
+        "impact": "Writable custom endpoints must enforce pairing/encryption and strict input length validation.",
+        "remediation": "Verify link encryption/authentication requirement and strict payload bounds in firmware.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-WRITABLE-SURFACE",
+        "title": "Custom Writable Characteristic Present (Remote Command)",
+        "severity": "MEDIUM",
+        "characteristic_uuid": "9b3c81d8-57b1-4a8a-b8df-0e56f7ca51c2",
+        "evidence": "Properties=reliable-write, write, extended-properties, notify on service 'Apple Media Service'. Not written during safe non-destructive audit.",
+        "impact": "Writable custom endpoints must enforce pairing/encryption and strict input length validation.",
+        "remediation": "Verify link encryption/authentication requirement and strict payload bounds in firmware.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-WRITABLE-SURFACE",
+        "title": "Custom Writable Characteristic Present (Entity Update)",
+        "severity": "MEDIUM",
+        "characteristic_uuid": "2f7cabce-808d-411f-9a0c-bb92ba96c102",
+        "evidence": "Properties=reliable-write, write, extended-properties, notify on service 'Apple Media Service'. Not written during safe non-destructive audit.",
+        "impact": "Writable custom endpoints must enforce pairing/encryption and strict input length validation.",
+        "remediation": "Verify link encryption/authentication requirement and strict payload bounds in firmware.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-WRITABLE-SURFACE",
+        "title": "Custom Writable Characteristic Present (Entity Attribute)",
+        "severity": "MEDIUM",
+        "characteristic_uuid": "c6b2f38c-23ab-46d8-a6ab-a3a870bbd5d7",
+        "evidence": "Properties=reliable-write, write, read, extended-properties on service 'Apple Media Service'. Not written during safe non-destructive audit.",
+        "impact": "Writable custom endpoints must enforce pairing/encryption and strict input length validation.",
+        "remediation": "Verify link encryption/authentication requirement and strict payload bounds in firmware.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-CUSTOM-READABLE",
+        "title": "Unauthenticated Custom Characteristic Readable (Vendor specific)",
+        "severity": "LOW",
+        "characteristic_uuid": "00002222-0000-1000-8000-00805f9b34fb",
+        "evidence": "Readable without pairing: '0xffff0000f0f0f0f0' (8 bytes).",
+        "impact": "Custom vendor endpoint exposes internal state or telemetry to any nearby scanner.",
+        "remediation": "Confirm whether this endpoint needs pairing/encryption protection.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-CUSTOM-READABLE",
+        "title": "Unauthenticated Custom Characteristic Readable (2d6f19d7-01a7-45e9-a5e2-2b48e3664de1)",
+        "severity": "LOW",
+        "characteristic_uuid": "2d6f19d7-01a7-45e9-a5e2-2b48e3664de1",
+        "evidence": "Readable without pairing: '123' (3 bytes).",
+        "impact": "Custom vendor endpoint exposes internal state or telemetry to any nearby scanner.",
+        "remediation": "Confirm whether this endpoint needs pairing/encryption protection.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-WRITABLE-SURFACE",
+        "title": "Custom Writable Characteristic Present (2d6f19d7-01a7-45e9-a5e2-2b48e3664de1)",
+        "severity": "MEDIUM",
+        "characteristic_uuid": "2d6f19d7-01a7-45e9-a5e2-2b48e3664de1",
+        "evidence": "Properties=extended-properties, reliable-write, read, indicate, write-without-response, write, notify on service '273d3070-d829-4c2a-9363-eeab5e841784'. Not written during safe non-destructive audit.",
+        "impact": "Writable custom endpoints must enforce pairing/encryption and strict input length validation.",
+        "remediation": "Verify link encryption/authentication requirement and strict payload bounds in firmware.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-CUSTOM-READABLE",
+        "title": "Unauthenticated Custom Characteristic Readable (fec86c2a-354d-4cc0-ab20-39b7e9c00bb4)",
+        "severity": "LOW",
+        "characteristic_uuid": "fec86c2a-354d-4cc0-ab20-39b7e9c00bb4",
+        "evidence": "Readable without pairing: 'test' (4 bytes).",
+        "impact": "Custom vendor endpoint exposes internal state or telemetry to any nearby scanner.",
+        "remediation": "Confirm whether this endpoint needs pairing/encryption protection.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      },
+      {
+        "finding_id": "REAL-GATT-WRITABLE-SURFACE",
+        "title": "Custom Writable Characteristic Present (fec86c2a-354d-4cc0-ab20-39b7e9c00bb4)",
+        "severity": "MEDIUM",
+        "characteristic_uuid": "fec86c2a-354d-4cc0-ab20-39b7e9c00bb4",
+        "evidence": "Properties=extended-properties, reliable-write, read, indicate, write-without-response, write, notify on service '273d3070-d829-4c2a-9363-eeab5e841784'. Not written during safe non-destructive audit.",
+        "impact": "Writable custom endpoints must enforce pairing/encryption and strict input length validation.",
+        "remediation": "Verify link encryption/authentication requirement and strict payload bounds in firmware.",
+        "vendor_remediation": {
+          "platform": "Apple CoreBluetooth (iOS / macOS)",
+          "snippet": "CBAttributePermissions.readEncryptionRequired / writeEncryptionRequired",
+          "advice_vi": "Khi dùng CBMutableCharacteristic, bắt buộc đặt quyền .readEncryptionRequired và .writeEncryptionRequired."
+        }
+      }
+    ],
+    "severity_counts": {
+      "CRITICAL": 0,
+      "HIGH": 0,
+      "MEDIUM": 8,
+      "LOW": 5
+    },
+    "security_grade": {
+      "score": 42,
+      "grade": "D",
+      "label_vi": "Rủi ro cao",
+      "breakdown": [
+        {
+          "reason": "Đã xác minh cho phép GHI không xác thực (1)",
+          "delta": -18
+        },
+        {
+          "reason": "Tồn tại Characteristic có cờ Write cần kiểm chứng (7)",
+          "delta": -20
+        },
+        {
+          "reason": "Lộ metadata định danh phần cứng (2)",
+          "delta": -8
+        },
+        {
+          "reason": "Characteristic tùy chỉnh đọc tự do (3)",
+          "delta": -12
+        },
+        {
+          "reason": "Có 4 Characteristic khóa bảo vệ ATT (tốt)",
+          "delta": 0
+        }
+      ]
+    },
+    "adv_dissection": {
+      "address": "62:20:8B:D3:DD:24",
+      "name": "TestAP",
+      "rssi": -51,
+      "vendor": "Apple, Inc.",
+      "company_ids": [
+        "0x004C"
+      ],
+      "manufacturer_hex": "0x004C:1005261cb40040",
+      "service_uuids_raw": [],
+      "service_uuids": [],
+      "service_data": [],
+      "tx_power": 12,
+      "address_info": {
+        "address_type": "Resolvable Private (RPA)",
+        "winrt_type": "RANDOM",
+        "msb_hint": "Resolvable Private bits (01)",
+        "is_static_identity": false,
+        "rotates": true,
+        "privacy_note": "Rotating BLE privacy address (2 MSB = 01); changes periodically via IRK."
+      },
+      "raw_adv": {
+        "adv_type": "CONNECTABLE_UNDIRECTED",
+        "is_connectable": true,
+        "winrt_address_type": "RANDOM",
+        "flags_byte": 26,
+        "flags_hex": "0x1A",
+        "flags_decoded": [
+          "LE General Discoverable",
+          "Simultaneous LE & BR/EDR (Controller)",
+          "Simultaneous LE & BR/EDR (Host)"
+        ],
+        "raw_sections": [
+          {
+            "source": "ADV",
+            "type_code": 1,
+            "type_hex": "0x01",
+            "type_name": "Flags",
+            "length": 1,
+            "hex": "1a"
+          },
+          {
+            "source": "ADV",
+            "type_code": 10,
+            "type_hex": "0x0A",
+            "type_name": "TX Power Level",
+            "length": 1,
+            "hex": "0c"
+          },
+          {
+            "source": "ADV",
+            "type_code": 9,
+            "type_hex": "0x09",
+            "type_name": "Complete Local Name",
+            "length": 6,
+            "hex": "546573744150"
+          },
+          {
+            "source": "ADV",
+            "type_code": 255,
+            "type_hex": "0xFF",
+            "type_name": "Manufacturer Specific Data",
+            "length": 9,
+            "hex": "4c001005261cb40040"
+          }
+        ],
+        "raw_payload_bytes": 25
+      },
+      "ecosystem": {
+        "frames": [
+          "Apple Nearby Info"
+        ],
+        "ibeacon": null,
+        "measured_power_1m": null,
+        "is_tracker": false,
+        "has_ota": false,
+        "has_hid": false,
+        "category": "Apple Device",
+        "risk_tags": []
+      },
+      "proximity": {
+        "rssi_dbm": -51,
+        "tx_power_dbm": 12,
+        "path_loss_db": 63,
+        "estimated_distance_m": 8.25,
+        "distance_calibrated": true,
+        "proximity_zone": "Far (> 8m)"
+      },
+      "privacy": {
+        "score": 50,
+        "level": "MEDIUM",
+        "reasons": [
+          "Uses Resolvable Private (RPA) MAC rotation",
+          "Explicit local name 'TestAP' broadcast in cleartext",
+          "Connectable advertisement accepts incoming GATT connections",
+          "Manufacturer/Service payload data may assist cross-MAC fingerprinting"
+        ]
+      },
+      "fingerprint_key": "Apple, Inc.|0x004C:1005:L7|"
+    },
+    "connected": true,
+    "gatt_session": {
+      "connected": true,
+      "address": "62:20:8B:D3:DD:24",
+      "name": "iPhone",
+      "mtu_size": 527,
+      "subscriptions": [],
+      "notify_events": [],
+      "last_error": null
+    }
+  }
+}
