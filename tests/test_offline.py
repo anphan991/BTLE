@@ -190,8 +190,9 @@ class OfflineRegressionTests(unittest.TestCase):
         self.assertNotIn("zz", str(hex_error.exception))
         with self.assertRaises(ValidationError):
             CharWriteRequest(uuid="not-a-uuid", data="TEST")
-        with self.assertRaises(ValidationError):
-            ReplayRequest(filename="..\\outside.jsonl")
+        for invalid_filename in ("../outside.jsonl", "..\\outside.jsonl"):
+            with self.assertRaises(ValidationError):
+                ReplayRequest(filename=invalid_filename)
         with self.assertRaises(ValidationError):
             ImportJsonRequest(payload={"x": "y", "extra": object()})
         with self.assertRaises(PermissionError):

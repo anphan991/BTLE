@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import hashlib
 import math
-from pathlib import Path
 import re
 from typing import Any
 
@@ -111,9 +110,9 @@ def validate_label(value: str, *, field: str = "label") -> str:
 
 
 def validate_filename(value: str, *, suffix: str = ".jsonl") -> str:
-    """Allow only a basename in the application-owned recording directory."""
+    """Allow only a basename, independent of the host operating system."""
     cleaned = _validate_text(value, field="filename", max_length=255)
-    if Path(cleaned).name != cleaned or cleaned in {".", ".."}:
+    if "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
         raise ValueError("filename chỉ được chứa tên file, không chứa đường dẫn.")
     if suffix and not cleaned.lower().endswith(suffix.lower()):
         raise ValueError(f"filename phải có phần mở rộng {suffix}.")
