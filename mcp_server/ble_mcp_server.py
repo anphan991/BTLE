@@ -15,6 +15,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from ble_core.exporters import format_enum_markdown  # noqa: E402
 from ble_core.security_intel import compare_gatt_snapshots, load_gatt_snapshot  # noqa: E402
+from ble_core.validation import bounded_duration  # noqa: E402
 from ble_core.windows_bonded import audit_windows_bonded_devices  # noqa: E402
 from blue_team_wids.real_air_wids import RealAirWidsMonitor  # noqa: E402
 from red_team.real_ble_auditor import (  # noqa: E402
@@ -36,7 +37,8 @@ mcp = MCPServer(
         "Use these tools to scan nearby BLE peripherals using the host laptop Bluetooth adapter, "
         "inspect GATT services/characteristics, check unauthenticated read/write exposure "
         "(e.g., Battery Service 0x2A19 or custom writable characteristics), and produce security reports. "
-        "Only perform write checks against devices the user explicitly owns or is authorized to test."
+        "Only perform write checks against devices the user explicitly owns or is authorized to test. "
+        "Write checks additionally require authorized=true and BTLE_ALLOWED_TARGETS to include the target."
     ),
 )
 
@@ -48,7 +50,9 @@ async def ble_scan_devices(
     only_connectable: bool = False,
 ) -> dict[str, Any]:
     """Scan nearby BLE advertisements via the laptop Bluetooth adapter and classify privacy/connectability."""
-    devices = await scan_real_ble_devices(duration_s=max(1.0, min(duration_s, 15.0)))
+    devices = await scan_real_ble_devices(
+        duration_s=bounded_duration(duration_s, minimum=1.0, maximum=15.0)
+    )
     q = name_filter.strip().lower()
     filtered: list[dict[str, Any]] = []
     for dev in devices:
@@ -79,7 +83,9 @@ async def ble_scan_devices(
 @mcp.tool()
 async def ble_dissect_device(address: str, duration_s: float = 4.0) -> dict[str, Any]:
     """Scan briefly and return full Advertisement Packet dissection (Flags, Raw AD, TX Power, Privacy) for a target MAC."""
-    devices = await scan_real_ble_devices(duration_s=max(1.0, min(duration_s, 12.0)))
+    devices = await scan_real_ble_devices(
+        duration_s=bounded_duration(duration_s, minimum=1.0, maximum=12.0)
+    )
     target = address.strip().upper()
     for dev in devices:
         if str(dev.get("address", "")).upper() == target:
@@ -118,6 +124,7 @@ async def ble_write_characteristic(
     data: str,
     encoding: Literal["utf8", "hex"] = "utf8",
     with_response: bool = True,
+    authorized: bool = False,
 ) -> dict[str, Any]:
     """Test whether an authorized target Characteristic allows unauthenticated GATT writes."""
     payload = parse_write_payload(data, encoding=encoding)
@@ -126,6 +133,7 @@ async def ble_write_characteristic(
         characteristic_uuid,
         payload,
         response=with_response,
+        authorized=authorized,
     )
 
 
@@ -142,7 +150,7 @@ async def ble_air_wids_sweep(duration_s: float = 8.0) -> dict[str, Any]:
     monitor = RealAirWidsMonitor()
     await monitor.start()
     try:
-        await asyncio.sleep(max(2.0, min(duration_s, 20.0)))
+        await asyncio.sleep(bounded_duration(duration_s, minimum=2.0, maximum=20.0))
         snap = monitor.get_snapshot()
         return {
             "adv_pps": snap["adv_pps"],

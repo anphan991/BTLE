@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Any, Literal
 
 from bleak import BleakClient, BleakScanner
@@ -26,6 +27,12 @@ from ble_core.security_intel import (
     get_vendor_remediation,
 )
 from ble_core.schema import normalize_findings, summarize_confidence, summarize_findings
+from ble_core.validation import (
+    validate_payload_size,
+    validate_payload_text,
+    validate_target,
+    validate_uuid,
+)
 
 SENSITIVE_KEYWORDS = (
     "pin",
@@ -141,21 +148,42 @@ def build_winrt_client_kwargs(adv_info: dict[str, Any] | None = None) -> dict[st
     return winrt_args
 
 
+def get_link_security_context(client: Any) -> dict[str, bool | None]:
+    """Read security flags only when the backend exposes them; unknown is not false."""
+    return {
+        "paired": getattr(client, "is_paired", None),
+        "encrypted": getattr(client, "is_encrypted", None),
+        "mitm": getattr(client, "is_authenticated", None),
+    }
+
+
+def require_configured_write_scope(address: str) -> None:
+    """Require a local explicit target allowlist for CLI and MCP write checks."""
+    raw_targets = os.environ.get("BTLE_ALLOWED_TARGETS", "")
+    allowed = {item.strip().upper() for item in raw_targets.split(",") if item.strip()}
+    if not allowed or address.upper() not in allowed:
+        raise PermissionError(
+            "GATT Write bị chặn. Hãy đặt BTLE_ALLOWED_TARGETS với đúng target lab "
+            "và truyền xác nhận authorized."
+        )
+
+
 def parse_write_payload(
     raw_data: str, encoding: Literal["utf8", "hex"] = "utf8"
 ) -> bytes:
     """Parse user-supplied UTF-8 text or hex string into raw BLE payload bytes."""
+    raw_data = validate_payload_text(raw_data)
     if encoding == "hex":
         cleaned = raw_data.strip().lower().replace("0x", "").replace(" ", "").replace(":", "")
         if not cleaned:
             return b""
         try:
-            return bytes.fromhex(cleaned)
+            return validate_payload_size(bytes.fromhex(cleaned))
         except ValueError as exc:
             raise ValueError(
-                f"Chuỗi hex không hợp lệ: '{raw_data}'. Ví dụ hợp lệ: '01 ff 00' hoặc '0x01ff'."
+                "Chuỗi hex không hợp lệ. Ví dụ hợp lệ: '01 ff 00' hoặc '0x01ff'."
             ) from exc
-    return raw_data.encode("utf-8")
+    return validate_payload_size(raw_data.encode("utf-8"))
 
 
 async def read_gatt_characteristic_once(
@@ -165,6 +193,8 @@ async def read_gatt_characteristic_once(
     timeout_s: float = 12.0,
 ) -> dict[str, Any]:
     """Connect to a real BLE device, read a single characteristic, and disconnect."""
+    address = validate_target(address)
+    char_uuid = validate_uuid(char_uuid)
     try:
         async with BleakClient(
             address, timeout=timeout_s, winrt={"use_cached_services": False}
@@ -201,9 +231,18 @@ async def write_gatt_characteristic_once(
     payload: bytes,
     *,
     response: bool = True,
+    authorized: bool = False,
     timeout_s: float = 12.0,
 ) -> dict[str, Any]:
     """Connect to an authorized BLE target, test writing a characteristic, and report auth status."""
+    address = validate_target(address)
+    char_uuid = validate_uuid(char_uuid)
+    if not authorized:
+        raise PermissionError(
+            "GATT Write bị chặn. Cần xác nhận target thuộc scope kiểm tra trước khi gửi payload."
+        )
+    require_configured_write_scope(address)
+    payload = validate_payload_size(payload)
     try:
         async with BleakClient(
             address, timeout=timeout_s, winrt={"use_cached_services": False}
@@ -213,16 +252,31 @@ async def write_gatt_characteristic_once(
                     client.write_gatt_char(char_uuid, payload, response=response),
                     timeout=4.0,
                 )
+                security_context = get_link_security_context(client)
+                verified_unauthenticated = (
+                    security_context["paired"] is False
+                    and security_context["encrypted"] is False
+                )
                 return {
                     "address": address,
                     "name": client.name or address,
                     "characteristic_uuid": char_uuid,
                     "label": resolve_uuid_label(char_uuid),
-                    "status": "ALLOWED_UNAUTHENTICATED_WRITE",
+                    "status": (
+                        "VERIFIED_UNAUTHENTICATED_WRITE"
+                        if verified_unauthenticated
+                        else "ALLOWED_WRITE_OBSERVED"
+                    ),
                     "payload_hex": payload.hex(),
                     "payload_len": len(payload),
                     "response_mode": "with-response" if response else "without-response",
-                    "warning": "Characteristic accepted write without prior pairing/authentication.",
+                    "warning": (
+                        None
+                        if verified_unauthenticated
+                        else "Write thành công nhưng backend chưa cung cấp đủ trạng thái pairing, encryption và MITM."
+                    ),
+                    "verification": "VERIFIED" if verified_unauthenticated else "OBSERVED",
+                    "security_context": security_context,
                 }
             except Exception as exc:
                 err_text = format_bleak_error(exc)
@@ -315,6 +369,12 @@ async def enumerate_and_audit_client(
 
     device_name = client.name or address
     mtu_size = getattr(client, "mtu_size", None)
+    security_context = get_link_security_context(client)
+    link_encrypted = security_context["encrypted"] is True
+    link_unprotected = (
+        security_context["paired"] is False
+        and security_context["encrypted"] is False
+    )
 
     for service in client.services:
         counts["services"] += 1
@@ -414,6 +474,8 @@ async def enumerate_and_audit_client(
 
                     lower_preview = decoded["preview"].lower()
                     if (
+                        not link_encrypted
+                        and
                         svc_lower not in STANDARD_SYSTEM_UUIDS
                         and decoded["is_ascii"]
                         and any(kw in lower_preview for kw in SENSITIVE_KEYWORDS)
@@ -421,30 +483,36 @@ async def enumerate_and_audit_client(
                         findings.append(
                             {
                                 "finding_id": "REAL-GATT-SENSITIVE-READ",
-                                "title": f"Unauthenticated Sensitive Cleartext Read ({char_label})",
-                                "severity": "HIGH",
+                                "title": f"Sensitive Cleartext Read Observed ({char_label})",
+                                "severity": "HIGH" if link_unprotected else "MEDIUM",
                                 "characteristic_uuid": char_uuid,
                                 "evidence": (
                                     f"Read returned cleartext '{decoded['preview']}' "
-                                    f"({decoded['length']} bytes) without pairing."
+                                    f"({decoded['length']} bytes); link security context={security_context}."
                                 ),
                                 "impact": "Nearby BLE clients can extract sensitive configuration, tokens, or credentials.",
                                 "remediation": "Require authenticated & encrypted pairing before permitting GATT reads.",
+                                "confidence": "HIGH" if link_unprotected else "MEDIUM",
+                                "verification": "VERIFIED" if link_unprotected else "OBSERVED",
                             }
                         )
-                    elif char_uuid.lower() in FINGERPRINT_UUIDS:
+                    elif not link_encrypted and char_uuid.lower() in FINGERPRINT_UUIDS:
                         findings.append(
                             {
                                 "finding_id": "REAL-GATT-DEVICE-FINGERPRINT",
-                                "title": f"Unauthenticated Device Metadata Exposed ({char_label})",
+                                "title": f"Device Metadata Readable ({char_label})",
                                 "severity": "LOW",
                                 "characteristic_uuid": char_uuid,
-                                "evidence": f"Device Information '{char_label}' readable as '{decoded['preview']}'.",
+                                "evidence": f"Device Information '{char_label}' readable; link security context={security_context}.",
                                 "impact": "Exposes hardware/model/firmware identifiers useful for device & CVE fingerprinting.",
                                 "remediation": "Restrict sensitive serial/firmware revision characteristics if privacy is required.",
+                                "confidence": "MEDIUM",
+                                "verification": "OBSERVED",
                             }
                         )
                     elif (
+                        not link_encrypted
+                        and
                         svc_lower not in STANDARD_SYSTEM_UUIDS
                         and len(raw) > 0
                         and char_uuid.lower() != "00002a19-0000-1000-8000-00805f9b34fb"
@@ -452,12 +520,14 @@ async def enumerate_and_audit_client(
                         findings.append(
                             {
                                 "finding_id": "REAL-GATT-CUSTOM-READABLE",
-                                "title": f"Unauthenticated Custom Characteristic Readable ({char_label})",
+                                "title": f"Custom Characteristic Readable ({char_label})",
                                 "severity": "LOW",
                                 "characteristic_uuid": char_uuid,
-                                "evidence": f"Readable without pairing: '{decoded['preview']}' ({decoded['length']} bytes).",
+                                "evidence": f"Readable value observed ({decoded['length']} bytes); link security context={security_context}.",
                                 "impact": "Custom vendor endpoint exposes internal state or telemetry to any nearby scanner.",
                                 "remediation": "Confirm whether this endpoint needs pairing/encryption protection.",
+                                "confidence": "MEDIUM",
+                                "verification": "OBSERVED",
                             }
                         )
                 except Exception as exc:
@@ -519,9 +589,6 @@ async def enumerate_and_audit_client(
     confidence_counts = summarize_confidence(findings)
     remediation_target = vendor_hint or device_name
     for item in findings:
-        sev = item["severity"]
-        if sev in severity_counts:
-            severity_counts[sev] += 1
         item["vendor_remediation"] = get_vendor_remediation(
             remediation_target, item["finding_id"]
         )
@@ -536,6 +603,7 @@ async def enumerate_and_audit_client(
         "findings": findings,
         "severity_counts": severity_counts,
         "finding_confidence_counts": confidence_counts,
+        "security_context": security_context,
     }
     report["security_grade"] = compute_security_grade(report)
     return report

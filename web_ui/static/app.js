@@ -7,6 +7,7 @@ let currentGattReport = null;
 let currentGattSession = {};
 let currentWidsSnapshot = null;
 let pendingWrite = null;
+let websocketToken = null;
 
 const el = (id) => document.getElementById(id);
 
@@ -88,8 +89,15 @@ async function submitPendingWrite() {
   const btn = el("btn-write-confirm");
   setBusy(btn, true, "Đang gửi...");
   try {
-    const res = await apiPost("/api/gatt/write", { ...pendingWrite, authorized: true });
-    const isWarn = res.status === "ALLOWED_UNAUTHENTICATED_WRITE";
+    const target = currentGattSession?.address;
+    if (!target) throw new Error("Chưa có target GATT đang kết nối.");
+    const scope = await apiPost("/api/gatt/scope/authorize", { address: target });
+    const res = await apiPost("/api/gatt/write", {
+      ...pendingWrite,
+      authorized: true,
+      scope_token: scope.scope_token,
+    });
+    const isWarn = res.status === "ALLOWED_WRITE_OBSERVED";
     setBanner(
       "gatt-banner",
       `Đã thử ghi ${res.label} (${res.payload_len}B = 0x${res.payload_hex}): ${res.status}`,
@@ -968,7 +976,125 @@ function filterRadarDevices(devices) {
   });
 }
 
-function renderWidsSnapshot(snap) {
+function packetSourceLabel(source) {
+  return {
+    live: "LIVE",
+    simulation: "SIM",
+    replay: "REPLAY",
+  }[source] || String(source || "UNKNOWN").toUpperCase();
+}
+
+function renderPacketTimeline(snap) {
+  const list = el("wids-packet-list");
+  if (!list) return;
+  const filter = el("wids-packet-source-filter")?.value || "all";
+  const packets = (snap.packet_history || []).filter((packet) => filter === "all" || packet.source === filter);
+  const count = el("wids-packet-visible-count");
+  if (count) count.textContent = `${packets.length}/${(snap.packet_history || []).length} packets`;
+
+  const quality = snap.capture_quality || {};
+  const total = el("wids-quality-total");
+  const raw = el("wids-quality-raw");
+  const dropped = el("wids-quality-dropped");
+  if (total) total.textContent = `Packets: ${quality.total_packets ?? 0}`;
+  if (raw) raw.textContent = `Raw AD: ${quality.raw_sections_coverage_pct ?? 0}%`;
+  if (dropped) dropped.textContent = `Dropped: ${quality.capture_dropped_count ?? 0}`;
+
+  if (packets.length === 0) {
+    list.className = "packet-list empty-state";
+    list.textContent = filter === "all"
+      ? "Chưa có packet trong bộ nhớ WIDS."
+      : "Không có packet phù hợp với source filter.";
+    return;
+  }
+
+  list.className = "packet-list";
+  list.innerHTML = packets.map((packet) => {
+    const ts = new Date(packet.timestamp * 1000).toLocaleTimeString();
+    const rawLabel = packet.raw_sections_available
+      ? `Raw AD ${packet.raw_section_count}`
+      : "Raw AD thiếu";
+    const alertLabel = packet.alert_rule_ids?.length
+      ? `${packet.alert_rule_ids.length} alert`
+      : "No alert";
+    return `
+      <button class="packet-row btn-packet-detail" data-packet-id="${esc(packet.packet_id)}">
+        <span class="packet-row-main">
+          <strong>#${esc(packet.packet_id)} ${esc(packet.name || "<Unnamed BLE Device>")}</strong>
+          <span class="mono">${esc(packet.address || "-")} - RSSI ${esc(packet.rssi)} dBm - ${esc(ts)}</span>
+        </span>
+        <span class="packet-row-meta">
+          <span class="pill pill-neutral">${esc(packetSourceLabel(packet.source))}</span>
+          <span class="pill ${packet.raw_sections_available ? "pill-safe" : "pill-warn"}">${esc(rawLabel)}</span>
+          <span class="pill ${packet.alert_rule_ids?.length ? "pill-warn" : "pill-muted"}">${esc(alertLabel)}</span>
+        </span>
+      </button>`;
+  }).join("");
+
+  list.querySelectorAll(".btn-packet-detail").forEach((button) => {
+    button.onclick = () => openPacketDetail(button.getAttribute("data-packet-id"));
+  });
+}
+
+async function openPacketDetail(packetId) {
+  const modal = el("modal-packet-detail");
+  const summary = el("packet-detail-summary");
+  const box = el("packet-detail-box");
+  if (!modal || !summary || !box) return;
+  modal.classList.remove("hidden");
+  summary.textContent = `Đang tải packet #${packetId}...`;
+  box.className = "scroll-box tall empty-state";
+  box.textContent = "Đang tải dissection...";
+  try {
+    const response = await fetch(`/api/wids/packets/${encodeURIComponent(packetId)}`);
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.detail || "Không thể tải packet detail.");
+    const packet = payload.packet;
+    const dissected = packet.dissected || {};
+    const rawAdv = dissected.raw_adv || {};
+    const sections = rawAdv.raw_sections || [];
+    summary.textContent = `Packet #${packet.packet_id} | Source: ${packetSourceLabel(packet.source)} | ${new Date(packet.timestamp * 1000).toLocaleString()} | Alerts: ${(packet.alert_rule_ids || []).length}`;
+    box.className = "scroll-box tall packet-detail-box";
+    box.innerHTML = `
+      <div class="packet-detail-grid">
+        <div><span>Address</span><strong class="mono">${esc(dissected.address || "-")}</strong></div>
+        <div><span>Name</span><strong>${esc(dissected.name || "-")}</strong></div>
+        <div><span>RSSI</span><strong>${esc(dissected.rssi)} dBm</strong></div>
+        <div><span>Vendor</span><strong>${esc(dissected.vendor || "-")}</strong></div>
+        <div><span>Advertisement</span><strong>${esc(rawAdv.adv_type || "UNKNOWN")}</strong></div>
+        <div><span>Raw sections</span><strong>${esc(sections.length)}</strong></div>
+      </div>
+      <h3 class="detail-heading">Raw AD Sections</h3>
+      <div class="section-table-wrap">
+        <table class="section-table">
+          <thead><tr><th>Source</th><th>Type</th><th>Length</th><th>Hex</th></tr></thead>
+          <tbody>${sections.length ? sections.map((section) => `
+            <tr><td>${esc(section.source)}</td><td>${esc(section.type_name || section.type_hex)}</td><td>${esc(section.length)}</td><td class="mono">${esc(section.hex)}</td></tr>
+          `).join("") : "<tr><td colspan='4'>Raw AD Sections không có trong packet này.</td></tr>"}</tbody>
+        </table>
+      </div>
+      <details class="packet-json-details">
+        <summary>Full dissected JSON</summary>
+        <pre class="mono-pre">${esc(JSON.stringify(dissected, null, 2))}</pre>
+      </details>`;
+  } catch (err) {
+    summary.textContent = err.message;
+    box.className = "scroll-box tall empty-state";
+    box.textContent = "Không thể tải packet detail.";
+  }
+}
+
+async function updateAlertTriage(alertId, status) {
+  try {
+    const result = await apiPost(`/api/wids/alerts/${encodeURIComponent(alertId)}/triage`, { status });
+    renderWidsSnapshot(result.wids, { skipHistory: true });
+    setBanner("wids-banner", `Alert ${alertId} đã chuyển sang ${status}.`);
+  } catch (err) {
+    setBanner("wids-banner", err.message, true);
+  }
+}
+
+function renderWidsSnapshot(snap, options = {}) {
   if (!snap) return;
   currentWidsSnapshot = snap;
 
@@ -995,26 +1121,38 @@ function renderWidsSnapshot(snap) {
     const rec = snap.recording;
     const rPill = el("recording-pill");
     const rBtn = el("btn-record-toggle");
+    const integrityPill = el("capture-integrity-pill");
     if (rec.recording) {
-      rPill.textContent = `Đang ghi ${rec.file} (${rec.recorded_events} gói)`;
+      rPill.textContent = `Đang capture ${rec.file} (${rec.packet_count ?? rec.recorded_events} gói)`;
       rPill.className = "pill pill-warn";
       rBtn.textContent = "Dừng ghi phiên";
       rBtn.className = "btn btn-sm btn-danger";
     } else {
-      rPill.textContent = rec.file ? `Đã lưu ${rec.file} (${rec.recorded_events} gói)` : "Chưa ghi phiên";
+      rPill.textContent = rec.file
+        ? `Active: đã dừng ${rec.file} (${rec.packet_count ?? rec.recorded_events} gói)`
+        : "Active: chưa ghi";
       rPill.className = "pill pill-muted";
-      rBtn.textContent = "Ghi phiên (.jsonl)";
+      rBtn.textContent = "Packet Capture (.jsonl)";
       rBtn.className = "btn btn-sm btn-secondary";
+    }
+    if (integrityPill) {
+      const status = rec.integrity_status || "NONE";
+      integrityPill.textContent = `Integrity: ${status}`;
+      integrityPill.className = status === "CHAINED" ? "pill pill-safe" : "pill pill-neutral";
     }
   }
 
-  widsAdvHistory.push(Number(snap.adv_pps || 0));
-  if (widsAdvHistory.length > MAX_POINTS) widsAdvHistory.shift();
-  drawChart("wids-pps-chart", [{ data: widsAdvHistory, color: "#f59e0b" }], 0, null);
+  renderPacketTimeline(snap);
 
-  el("watch-label").textContent = snap.watched_address || "Chưa chọn MAC";
-  const rssiPoints = (snap.watched_rssi_history || []).map((p) => p.rssi);
-  drawChart("wids-rssi-chart", [{ data: rssiPoints, color: "#38bdf8" }], -100, -25);
+  if (!options.skipHistory) {
+    widsAdvHistory.push(Number(snap.adv_pps || 0));
+    if (widsAdvHistory.length > MAX_POINTS) widsAdvHistory.shift();
+    drawChart("wids-pps-chart", [{ data: widsAdvHistory, color: "#f59e0b" }], 0, null);
+
+    el("watch-label").textContent = snap.watched_address || "Chưa chọn MAC";
+    const rssiPoints = (snap.watched_rssi_history || []).map((p) => p.rssi);
+    drawChart("wids-rssi-chart", [{ data: rssiPoints, color: "#38bdf8" }], -100, -25);
+  }
 
   // Radar table with search/filter + Jitter + Dwell Time
   const radarBox = el("wids-radar-list");
@@ -1073,29 +1211,49 @@ function renderWidsSnapshot(snap) {
   // Alerts with quick Whitelist and RSSI Watch actions.
   const alertsBox = el("wids-alerts-list");
   const alerts = snap.alerts || [];
-  if (alerts.length === 0) {
+  const alertFilter = el("wids-alert-filter")?.value || "all";
+  const visibleAlerts = alertFilter === "all"
+    ? alerts
+    : alerts.filter((alert) => alert.severity === alertFilter);
+  const visibleCount = el("wids-alert-visible-count");
+  if (visibleCount) visibleCount.textContent = `${visibleAlerts.length}/${alerts.length} alerts`;
+  if (visibleAlerts.length === 0) {
     alertsBox.className = "scroll-box empty-state";
-    alertsBox.textContent = "Chưa có cảnh báo bất thường nào.";
+    alertsBox.textContent = alerts.length === 0
+      ? "Chưa có cảnh báo bất thường nào."
+      : "Không có cảnh báo phù hợp với bộ lọc.";
   } else {
     alertsBox.className = "scroll-box";
-    alertsBox.innerHTML = alerts
+    alertsBox.innerHTML = visibleAlerts
       .map((a) => {
         const ts = new Date(a.timestamp * 1000).toLocaleTimeString();
         const mac = a.details?.address || "";
         const devName = a.details?.name || "";
         const devVendor = a.details?.vendor || "";
+        const packetId = a.details?.packet_id;
+        const triageStatus = a.triage_status || "NEW";
+        const packetButton = packetId
+          ? `<button class="btn btn-xs btn-primary btn-alert-packet" data-packet-id="${esc(packetId)}">Packet evidence</button>`
+          : "";
         const quickBtns = mac
           ? `
             <div class="action-bar" style="margin-top:5px;">
               <button class="btn btn-xs btn-secondary btn-alert-watch" data-addr="${esc(mac)}">Theo dõi RSSI</button>
               <button class="btn btn-xs btn-success btn-alert-wl" data-addr="${esc(mac)}" data-name="${esc(devName)}" data-vendor="${esc(devVendor)}">+WL Tin cậy</button>
+              ${packetButton}
+              <label class="field-stack field-stack-inline alert-triage-field">
+                <span>Triage</span>
+                <select class="input-sm alert-triage-select" data-alert-id="${esc(a.alert_id)}">
+                  ${["NEW", "REVIEWED", "SUPPRESSED", "TRUSTED"].map((status) => `<option value="${status}" ${status === triageStatus ? "selected" : ""}>${status}</option>`).join("")}
+                </select>
+              </label>
             </div>`
-          : "";
+          : `<div class="action-bar" style="margin-top:5px;">${packetButton}<label class="field-stack field-stack-inline alert-triage-field"><span>Triage</span><select class="input-sm alert-triage-select" data-alert-id="${esc(a.alert_id)}">${["NEW", "REVIEWED", "SUPPRESSED", "TRUSTED"].map((status) => `<option value="${status}" ${status === triageStatus ? "selected" : ""}>${status}</option>`).join("")}</select></label></div>`;
         return `
           <div class="alert-card ${esc(a.severity)}">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
               <strong>${esc(a.rule_id)}</strong>
-              <span><span class="sev sev-${esc(a.severity)}">${esc(a.severity)}</span> <span class="mono">${esc(ts)}</span></span>
+              <span><span class="sev sev-${esc(a.severity)}">${esc(a.severity)}</span> <span class="pill pill-neutral">${esc(triageStatus)}</span> <span class="mono">${esc(ts)}</span></span>
             </div>
             <div style="margin-top:3px;">${esc(a.message)}</div>
             ${quickBtns}
@@ -1114,6 +1272,12 @@ function renderWidsSnapshot(snap) {
           b.getAttribute("data-name"),
           b.getAttribute("data-vendor")
         );
+    });
+    alertsBox.querySelectorAll(".btn-alert-packet").forEach((b) => {
+      b.onclick = () => openPacketDetail(b.getAttribute("data-packet-id"));
+    });
+    alertsBox.querySelectorAll(".alert-triage-select").forEach((select) => {
+      select.onchange = () => updateAlertTriage(select.getAttribute("data-alert-id"), select.value);
     });
   }
 
@@ -1200,16 +1364,32 @@ function renderWidsSnapshot(snap) {
 
 function renderReplaySessionsDropdown(sessions) {
   const sel = el("replay-session-select");
+  const download = el("btn-download-capture");
   if (!sessions || sessions.length === 0) {
     sel.innerHTML = "<option value=''>Chưa có file phiên .jsonl</option>";
+    if (download) download.disabled = true;
+    updateCaptureSelectionSummary();
     return;
   }
+  if (download) download.disabled = false;
   sel.innerHTML = sessions
     .map(
       (s) =>
-        `<option value="${esc(s.filename)}">${esc(s.filename)} (${Math.round(s.size_bytes / 1024)} KB)</option>`
+        `<option value="${esc(s.filename)}">${esc(s.filename)} (${Math.round(s.size_bytes / 1024)} KB, ${esc(s.integrity_status || "UNKNOWN")})</option>`
     )
     .join("");
+  updateCaptureSelectionSummary();
+}
+
+function updateCaptureSelectionSummary() {
+  const sel = el("replay-session-select");
+  const pill = el("capture-selection-pill");
+  if (!sel || !pill || !sel.value) {
+    if (pill) pill.textContent = "Replay: chưa chọn file";
+    return;
+  }
+  const selected = sel.options[sel.selectedIndex];
+  pill.textContent = `Replay: ${selected?.textContent || sel.value}`;
 }
 
 async function inspectDevice(address) {
@@ -1487,6 +1667,55 @@ async function init() {
     }
   };
 
+  const simScenario = el("sim-injection-scenario");
+  const simCount = el("sim-injection-count");
+  if (simScenario && simCount) {
+    const simPresets = {
+      flood: { count: 100, interval: 0, name: "Lab Flood Beacon", rssi: -48 },
+      ota: { count: 6, interval: 1000, name: "Lab OTA Sensor", rssi: -48 },
+      tracker: { count: 10, interval: 1000, name: "Lab Tracker Simulator", rssi: -54 },
+      hid: { count: 1, interval: 100, name: "Lab Keyboard Simulator", rssi: -48 },
+      custom: { count: 1, interval: 100, name: "Lab Injection Beacon", rssi: -48 },
+    };
+    simScenario.onchange = () => {
+      const preset = simPresets[simScenario.value] || simPresets.custom;
+      simCount.value = String(preset.count);
+      el("sim-injection-interval").value = String(preset.interval);
+      el("sim-injection-name").value = preset.name;
+      el("sim-injection-rssi").value = String(preset.rssi);
+    };
+  }
+
+  el("btn-simulate-injection").onclick = async () => {
+    const btn = el("btn-simulate-injection");
+    setBusy(btn, true, "Đang mô phỏng...");
+    try {
+      const res = await apiPost("/api/wids/injection/simulate", {
+        scenario: el("sim-injection-scenario").value,
+        address: el("sim-injection-address").value,
+        name: el("sim-injection-name").value,
+        vendor: "Lab Simulator",
+        rssi: Number(el("sim-injection-rssi").value),
+        count: Number(el("sim-injection-count").value),
+        interval_ms: Number(el("sim-injection-interval").value),
+        payload_hex: el("sim-injection-payload").value,
+      });
+      renderWidsSnapshot(res.wids);
+      const simResult = el("sim-injection-result");
+      if (simResult) {
+        simResult.textContent = `Last run: ${res.packets_generated} packet | Scenario: ${res.scenario} | Alerts: ${res.alerts.length} | RF transmit: blocked`;
+      }
+      setBanner(
+        "wids-banner",
+        `Đã mô phỏng ${res.packets_generated} packet ${res.scenario}. transmitted=false. Alerts mới: ${res.alerts.length}.`
+      );
+    } catch (err) {
+      setBanner("wids-banner", err.message, true);
+    } finally {
+      setBusy(btn, false);
+    }
+  };
+
   el("btn-record-toggle").onclick = async () => {
     const isRec = Boolean(currentWidsSnapshot?.recording?.recording);
     try {
@@ -1497,8 +1726,8 @@ async function init() {
       setBanner(
         "wids-banner",
         isRec
-          ? `Đã lưu file ghi phiên ${res.recording.file || ""} (${res.recording.recorded_events} gói).`
-          : `Đang ghi trực tiếp sóng BLE vào ${res.recording.file}...`
+          ? `Đã lưu packet capture ${res.recording.file || ""} (${res.recording.packet_count ?? res.recording.recorded_events} gói).`
+          : `Đang capture Advertisement BLE vào ${res.recording.file}...`
       );
     } catch (err) {
       setBanner("wids-banner", err.message, true);
@@ -1518,6 +1747,19 @@ async function init() {
     }
   };
 
+  el("btn-download-capture").onclick = () => {
+    const filename = el("replay-session-select").value;
+    if (!filename) {
+      setBanner("wids-banner", "Chưa có file packet capture để tải.", true);
+      return;
+    }
+    window.location.href = `/api/wids/sessions/${encodeURIComponent(filename)}`;
+  };
+
+  el("replay-session-select").onchange = updateCaptureSelectionSummary;
+  el("wids-alert-filter").onchange = () => renderWidsSnapshot(currentWidsSnapshot, { skipHistory: true });
+  el("wids-packet-source-filter").onchange = () => renderWidsSnapshot(currentWidsSnapshot, { skipHistory: true });
+
   el("chk-baseline-enforce").onchange = async (evt) => {
     await apiPost("/api/wids/baseline", { enforce_baseline: evt.target.checked });
     const st = await fetch("/api/status").then((r) => r.json());
@@ -1525,6 +1767,7 @@ async function init() {
   };
 
   const initial = await fetch("/api/status").then((r) => r.json());
+  websocketToken = initial.websocket_token || null;
   updateHeaderStatus(initial);
   scannedDevices = initial.devices || [];
   renderScannedList();
@@ -1536,7 +1779,8 @@ async function init() {
   renderWidsSnapshot(initial.wids);
 
   const wsProto = window.location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${wsProto}://${window.location.host}/ws/live`);
+  const wsUrl = `${wsProto}://${window.location.host}/ws/live?token=${encodeURIComponent(websocketToken || "")}`;
+  const ws = new WebSocket(wsUrl);
   ws.onmessage = (evt) => {
     const msg = JSON.parse(evt.data);
     updateHeaderStatus(msg);

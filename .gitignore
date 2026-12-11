@@ -4,5 +4,7 @@ __pycache__/
 captures/*.btsnoop
 captures/*.pcap
 captures/*.log
+captures/audit/*.jsonl
+captures/sessions/*.jsonl
 reports/output/
 .DS_Store

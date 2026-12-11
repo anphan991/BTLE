@@ -5,12 +5,16 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from pydantic import ValidationError
+
 from bleak.backends.scanner import AdvertisementData
 
 from ble_core.adv_dissector import dissect_advertisement
 from ble_core.audit import AuditTrail
 from ble_core.exporters import format_enum_markdown, format_scan_markdown, format_scan_table
 from ble_core.hex_inspector import inspect_hex_payload
+from ble_core.injection_simulator import build_simulated_advertisement, normalize_simulation_payload
+from ble_core.packet_capture import GENESIS_HASH, verify_capture_packet
 from ble_core.schema import (
     SCHEMA_VERSION,
     normalize_gatt_payload,
@@ -18,9 +22,16 @@ from ble_core.schema import (
     validate_document,
 )
 from ble_core.security_intel import compare_gatt_snapshots, compute_security_grade
+from ble_core.validation import (
+    MAX_GATT_WRITE_BYTES,
+    MAX_HEX_INSPECT_BYTES,
+    redact_evidence,
+)
 from blue_team_wids.real_air_wids import RealAirWidsConfig, RealAirWidsMonitor
 from red_team.gatt_session import GattSessionManager
+from red_team.real_ble_auditor import parse_write_payload, write_gatt_characteristic_once
 from reports.generator import render_security_report
+from web_ui.app import CharWriteRequest, ImportJsonRequest, RealBleOrchestrator, ReplayRequest, _session_export_payload
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -39,7 +50,12 @@ class OfflineRegressionTests(unittest.TestCase):
             event = trail.log(
                 "gatt_write",
                 target="AA:BB:CC:DD:EE:FF",
-                details={"payload_len": 4, "payload_sha256": "abc123"},
+                details={
+                    "payload": b"TEST",
+                    "payload_len": 4,
+                    "payload_sha256": "abc123",
+                    "nested": {"payload_hex": "54455354"},
+                },
             )
             self.assertEqual(event["source"], "live")
             self.assertEqual(trail.snapshot()["audit_event_count"], 1)
@@ -48,6 +64,7 @@ class OfflineRegressionTests(unittest.TestCase):
             line = json.loads(log_path.read_text(encoding="utf-8").splitlines()[0])
             self.assertEqual(line["action"], "gatt_write")
             self.assertNotIn("payload", line["details"])
+            self.assertEqual(line["details"]["nested"], {})
 
     def test_gatt_event_capture_keeps_hash_without_raw_payload(self) -> None:
         manager = GattSessionManager()
@@ -84,6 +101,108 @@ class OfflineRegressionTests(unittest.TestCase):
         legacy_gatt = normalize_gatt_payload({"inspected_gatt": gatt})
         self.assertEqual(legacy_scan["devices"], scan["devices"])
         self.assertEqual(legacy_gatt["gatt_tree"], gatt["gatt_tree"])
+
+        imported = normalize_gatt_payload(
+            {"gatt_tree": gatt["gatt_tree"], "findings": [{
+                "finding_id": "IMPORTED",
+                "severity": "HIGH",
+                "verification": "VERIFIED",
+                "confidence": "HIGH",
+            }]},
+            source="import",
+        )
+        self.assertEqual(imported["findings"][0]["verification"], "IMPORTED_UNVERIFIED")
+        self.assertEqual(imported["findings"][0]["confidence"], "LOW")
+
+    def test_audit_capacity_and_evidence_redaction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            trail = AuditTrail(Path(tmp) / "audit", max_events=1)
+            trail.log("first")
+            dropped = trail.log("second")
+            self.assertEqual(dropped["action"], "audit_event_dropped")
+            self.assertEqual(trail.snapshot()["audit_event_count"], 1)
+            self.assertEqual(trail.snapshot()["audit_dropped_event_count"], 1)
+
+        redacted = redact_evidence({
+            "address": "AA:BB:CC:DD:EE:FF",
+            "name": "=SUM(A1:A2)",
+            "notify_events": [{"hex": "54455354", "preview": "TEST"}],
+        })
+        self.assertTrue(redacted["address"].startswith("redacted-"))
+        self.assertTrue(redacted["name"].startswith("redacted-"))
+        self.assertEqual(redacted["notify_events"][0]["hex"], "[redacted]")
+
+    def test_web_scope_token_is_one_time_and_not_exported(self) -> None:
+        orchestrator = RealBleOrchestrator()
+        orchestrator.gatt_session.connected = True
+        orchestrator.gatt_session.address = "AA:BB:CC:DD:EE:FF"
+        scope = orchestrator.authorize_gatt_write_scope("AA:BB:CC:DD:EE:FF")
+        self.assertTrue(
+            orchestrator.consume_gatt_write_scope(
+                "AA:BB:CC:DD:EE:FF", scope["scope_token"]
+            )
+        )
+        self.assertFalse(
+            orchestrator.consume_gatt_write_scope(
+                "AA:BB:CC:DD:EE:FF", scope["scope_token"]
+            )
+        )
+        exported = _session_export_payload(orchestrator)
+        self.assertNotIn(orchestrator.websocket_token, json.dumps(exported))
+
+    def test_golden_scan_and_gatt_summaries_are_reproducible(self) -> None:
+        scan = load_json(FIXTURES_DIR / "scan" / "scan_sample.json")
+        gatt = load_json(FIXTURES_DIR / "gatt" / "gatt_sample.json")
+        expected_scan = load_json(FIXTURES_DIR / "golden" / "scan_expected.json")
+        expected_gatt = load_json(FIXTURES_DIR / "golden" / "gatt_expected.json")
+
+        normalized_scan = normalize_scan_payload(scan, source="fixture")
+        normalized_gatt = normalize_gatt_payload(gatt, source="fixture")
+        actual_scan = {
+            "count": normalized_scan["count"],
+            "connectable_count": sum(
+                1 for device in normalized_scan["devices"]
+                if (device.get("raw_adv") or {}).get("is_connectable") is True
+            ),
+            "addresses": [device["address"] for device in normalized_scan["devices"]],
+            "vendors": [device["vendor"] for device in normalized_scan["devices"]],
+            "privacy_scores": [device["privacy"]["score"] for device in normalized_scan["devices"]],
+        }
+        actual_gatt = {
+            "document_type": normalized_gatt["document_type"],
+            **normalized_gatt["summary"],
+            "finding_ids": [item["finding_id"] for item in normalized_gatt["findings"]],
+            "severity_counts": normalized_gatt["severity_counts"],
+            "finding_confidence_counts": normalized_gatt["finding_confidence_counts"],
+        }
+        self.assertEqual(actual_scan, expected_scan)
+        self.assertEqual(actual_gatt, expected_gatt)
+
+    def test_input_boundaries_and_write_authorization(self) -> None:
+        self.assertEqual(parse_write_payload("01 ff", encoding="hex"), b"\x01\xff")
+        with self.assertRaises(ValueError):
+            parse_write_payload("aa" * (MAX_GATT_WRITE_BYTES + 1), encoding="hex")
+        with self.assertRaises(ValueError):
+            inspect_hex_payload("aa" * (MAX_HEX_INSPECT_BYTES + 1))
+        with self.assertRaisesRegex(ValueError, "không hợp lệ") as hex_error:
+            inspect_hex_payload("zz" * 20)
+        self.assertNotIn("zz", str(hex_error.exception))
+        with self.assertRaises(ValidationError):
+            CharWriteRequest(uuid="not-a-uuid", data="TEST")
+        with self.assertRaises(ValidationError):
+            ReplayRequest(filename="..\\outside.jsonl")
+        with self.assertRaises(ValidationError):
+            ImportJsonRequest(payload={"x": "y", "extra": object()})
+        with self.assertRaises(PermissionError):
+            coroutine = write_gatt_characteristic_once(
+                "AA:BB:CC:DD:EE:FF",
+                "00002a19-0000-1000-8000-00805f9b34fb",
+                b"TEST",
+            )
+            try:
+                coroutine.send(None)
+            finally:
+                coroutine.close()
 
     def test_scan_exporters_work_with_fixture(self) -> None:
         scan = load_json(FIXTURES_DIR / "scan" / "scan_sample.json")
@@ -173,6 +292,102 @@ class OfflineRegressionTests(unittest.TestCase):
             self.assertTrue(any(item.rule_id == "BADBLE_HID_WATCHDOG" for item in alerts))
             monitor.stop_recording()
             self.assertEqual(len(monitor.list_recorded_sessions()), 1)
+            self.assertIn("address,name,vendor", monitor.export_devices_csv(privacy_safe=True))
+
+    def test_packet_capture_preserves_raw_sections_and_verifies_chain(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor = RealAirWidsMonitor(
+                whitelist_path=Path(tmp) / "whitelist.json",
+                sessions_dir=Path(tmp) / "sessions",
+            )
+            monitor.start_recording("packet-capture")
+            monitor.ingest_dissected(
+                {
+                    "address": "AA:BB:CC:DD:EE:FF",
+                    "name": "Lab Beacon",
+                    "rssi": -48,
+                    "vendor": "Unknown",
+                    "tx_power": -4,
+                    "raw_adv": {
+                        "adv_type": "CONNECTABLE_UNDIRECTED",
+                        "raw_sections": [
+                            {
+                                "source": "ADV",
+                                "type_code": 1,
+                                "type_hex": "0x01",
+                                "type_name": "Flags",
+                                "length": 1,
+                                "hex": "06",
+                            }
+                        ],
+                    },
+                },
+                timestamp=1000.0,
+            )
+            status = monitor.stop_recording()
+            self.assertEqual(status["integrity_status"], "CHAINED")
+            self.assertEqual(status["packet_count"], 1)
+
+            capture_path = next((Path(tmp) / "sessions").glob("*.jsonl"))
+            rows = [json.loads(line) for line in capture_path.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(rows[0]["record_type"], "capture_header")
+            packet = rows[1]
+            self.assertEqual(packet["sequence"], 1)
+            self.assertEqual(packet["previous_hash"], GENESIS_HASH)
+            self.assertEqual(packet["dissected"]["raw_adv"]["raw_sections"][0]["hex"], "06")
+            verify_capture_packet(packet, expected_sequence=1, previous_hash=GENESIS_HASH)
+
+            replay_coroutine = monitor.replay_session_file(capture_path.name)
+            try:
+                replay_coroutine.send(None)
+            except StopIteration as completed:
+                replay = completed.value
+            finally:
+                replay_coroutine.close()
+            self.assertTrue(replay["integrity_verified"])
+            self.assertEqual(replay["events_loaded"], 1)
+
+    def test_packet_injection_is_local_simulation_only(self) -> None:
+        packet = build_simulated_advertisement(
+            scenario="hid",
+            address="F0:00:00:00:00:01",
+            name="Lab Keyboard Simulator",
+            vendor="Lab Simulator",
+            rssi=-48,
+            payload_hex="01 02 03",
+        )
+        self.assertTrue(packet["simulation_only"])
+        self.assertFalse(packet["transmitted"])
+        self.assertEqual(packet["capture_source"], "lab_injection_simulator")
+        self.assertEqual(normalize_simulation_payload("0x010203"), "010203")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor = RealAirWidsMonitor(
+                whitelist_path=Path(tmp) / "whitelist.json",
+                sessions_dir=Path(tmp) / "sessions",
+            )
+            result = monitor.simulate_packet_injection(
+                scenario="hid",
+                address="F0:00:00:00:00:01",
+                name="Lab Keyboard Simulator",
+                vendor="Lab Simulator",
+                rssi=-48,
+                count=1,
+            )
+            self.assertTrue(result["simulation_only"])
+            self.assertFalse(result["transmitted"])
+            self.assertEqual(result["packets_generated"], 1)
+            self.assertTrue(any(item["rule_id"] == "BADBLE_HID_WATCHDOG" for item in result["alerts"]))
+            self.assertEqual(result["wids"]["source_counts"]["simulation"], 1)
+            self.assertEqual(result["wids"]["capture_quality"]["raw_sections_packets"], 1)
+            self.assertEqual(result["wids"]["packet_history"][0]["source"], "simulation")
+            alert_id = result["alerts"][0]["alert_id"]
+            triaged = monitor.triage_alert(alert_id, "REVIEWED")
+            self.assertEqual(triaged["triage_status"], "REVIEWED")
+            self.assertEqual(
+                next(item for item in monitor.get_snapshot()["alerts"] if item["alert_id"] == alert_id)["triage_status"],
+                "REVIEWED",
+            )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,13 @@
+{
+  "count": 2,
+  "connectable_count": 1,
+  "addresses": [
+    "C0:11:22:33:44:55",
+    "52:00:00:00:00:02"
+  ],
+  "vendors": [
+    "Espressif Systems",
+    "Unknown"
+  ],
+  "privacy_scores": [20, 40]
+}

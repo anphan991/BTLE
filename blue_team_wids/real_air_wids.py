@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 import time
 from typing import Any
+from uuid import uuid4
 
 from bleak import BleakScanner
 from bleak.backends.device import BLEDevice
@@ -20,6 +21,30 @@ from bleak.backends.scanner import AdvertisementData
 from bleak.exc import BleakBluetoothNotAvailableError
 
 from ble_core.adv_dissector import dissect_advertisement
+from ble_core.injection_simulator import SimulationScenario, build_simulated_advertisement
+from ble_core.packet_capture import (
+    CAPTURE_FORMAT,
+    GENESIS_HASH,
+    bound_dissected,
+    build_capture_header,
+    build_capture_packet,
+    json_line,
+    verify_capture_packet,
+)
+from ble_core.validation import (
+    MAX_RECORDING_BYTES,
+    MAX_RECORDING_EVENTS,
+    MAX_REPLAY_EVENTS,
+    MAX_RECORDED_SESSIONS,
+    MAX_PACKET_HISTORY,
+    MAX_WIDS_ALERTS,
+    MAX_WIDS_DEVICES,
+    MAX_WIDS_FINGERPRINTS,
+    csv_safe_text,
+    redact_evidence,
+    redact_identifier,
+    validate_filename,
+)
 from red_team.real_ble_auditor import BluetoothUnavailableError
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -36,6 +61,7 @@ class RealAirAlert:
     severity: str
     message: str
     details: dict[str, Any]
+    alert_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -79,8 +105,10 @@ class RealAirWidsMonitor:
         self.last_error: str | None = None
         self.enforce_baseline = False
 
-        self._adv_timestamps: deque[tuple[float, str]] = deque()
-        self._per_mac_window: dict[str, deque[float]] = defaultdict(deque)
+        self._adv_timestamps: deque[tuple[float, str]] = deque(maxlen=MAX_REPLAY_EVENTS)
+        self._per_mac_window: dict[str, deque[float]] = defaultdict(
+            lambda: deque(maxlen=MAX_REPLAY_EVENTS)
+        )
         self._name_macs: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         self._devices: dict[str, dict[str, Any]] = {}
         self._rssi_history: dict[str, deque[dict[str, Any]]] = defaultdict(
@@ -96,11 +124,25 @@ class RealAirWidsMonitor:
         self._ota_first_seen: dict[str, float] = {}
         self._fingerprint_macs: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         self._alerts: list[RealAirAlert] = []
+        self._alert_sequence = 0
+        self._alert_triage: dict[str, str] = {}
         self._last_fired: dict[str, float] = {}
         self._total_packets = 0
+        self._packet_history: deque[dict[str, Any]] = deque(maxlen=MAX_PACKET_HISTORY)
+        self._source_counts: dict[str, int] = {"live": 0, "simulation": 0, "replay": 0}
+        self._raw_sections_packets = 0
+        self._raw_sections_missing = 0
+        self._capture_dropped_count = 0
 
         self._recording_path: Path | None = None
         self._recording_fh: io.TextIOWrapper | None = None
+        self._recording_session_id: str | None = None
+        self._recording_sequence = 0
+        self._recording_last_hash = GENESIS_HASH
+        self._recording_first_ts: float | None = None
+        self._recording_last_ts: float | None = None
+        self._recording_bytes = 0
+        self._recording_limit_reached = False
         self._recorded_count = 0
 
         self._whitelist: dict[str, dict[str, Any]] = {}
@@ -191,8 +233,15 @@ class RealAirWidsMonitor:
         self._ota_first_seen.clear()
         self._fingerprint_macs.clear()
         self._alerts.clear()
+        self._alert_sequence = 0
+        self._alert_triage.clear()
         self._last_fired.clear()
         self._total_packets = 0
+        self._packet_history.clear()
+        self._source_counts = {"live": 0, "simulation": 0, "replay": 0}
+        self._raw_sections_packets = 0
+        self._raw_sections_missing = 0
+        self._capture_dropped_count = 0
         self.replay_mode = False
         self.last_error = None
 
@@ -250,16 +299,33 @@ class RealAirWidsMonitor:
         return self._calibration
 
     def start_recording(self, label: str = "") -> dict[str, Any]:
-        """Start recording live dissected advertisements to a .jsonl session file."""
+        """Start bounded host-layer BLE Advertisement packet capture."""
         self.stop_recording()
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
-        ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        started_at = time.time()
+        ts_str = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in label)[:24].strip("_")
         fname = f"air_{ts_str}_{slug}.jsonl" if slug else f"air_{ts_str}.jsonl"
         path = self.sessions_dir / fname
         self._recording_fh = path.open("w", encoding="utf-8")
         self._recording_path = path
+        self._recording_session_id = str(uuid4())
+        self._recording_sequence = 0
+        self._recording_last_hash = GENESIS_HASH
+        self._recording_first_ts = None
+        self._recording_last_ts = None
+        self._recording_bytes = 0
+        self._recording_limit_reached = False
         self._recorded_count = 0
+        header_line = json_line(
+            build_capture_header(
+                session_id=self._recording_session_id,
+                started_at=started_at,
+            )
+        )
+        self._recording_fh.write(header_line)
+        self._recording_fh.flush()
+        self._recording_bytes = len(header_line.encode("utf-8"))
         return self.get_recording_status()
 
     def stop_recording(self) -> dict[str, Any]:
@@ -278,15 +344,40 @@ class RealAirWidsMonitor:
             "recording": self._recording_fh is not None,
             "file": self._recording_path.name if self._recording_path else None,
             "recorded_events": self._recorded_count,
+            "packet_count": self._recorded_count,
+            "capture_format": CAPTURE_FORMAT if self._recording_session_id else None,
+            "session_id": self._recording_session_id,
+            "bytes_written": self._recording_bytes,
+            "first_packet_ts": self._recording_first_ts,
+            "last_packet_ts": self._recording_last_ts,
+            "last_packet_hash": (
+                None if self._recording_last_hash == GENESIS_HASH else self._recording_last_hash
+            ),
+            "integrity_status": (
+                "LIMIT_REACHED"
+                if self._recording_limit_reached
+                else ("CHAINED" if self._recording_session_id else "NONE")
+            ),
         }
 
     def list_recorded_sessions(self) -> list[dict[str, Any]]:
         if not self.sessions_dir.exists():
             return []
         sessions: list[dict[str, Any]] = []
-        for path in sorted(self.sessions_dir.glob("*.jsonl"), reverse=True):
+        for path in sorted(self.sessions_dir.glob("*.jsonl"), reverse=True)[:MAX_RECORDED_SESSIONS]:
             try:
                 stat = path.stat()
+                capture_format = "legacy_wids_jsonl"
+                integrity_status = "LEGACY_UNVERIFIED"
+                try:
+                    with path.open("r", encoding="utf-8") as handle:
+                        first_line = handle.readline().strip()
+                    first_row = json.loads(first_line) if first_line else {}
+                    if isinstance(first_row, dict) and first_row.get("record_type") == "capture_header":
+                        capture_format = str(first_row.get("capture_format") or CAPTURE_FORMAT)
+                        integrity_status = "CHAINED"
+                except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                    integrity_status = "UNKNOWN"
                 sessions.append(
                     {
                         "filename": path.name,
@@ -294,6 +385,8 @@ class RealAirWidsMonitor:
                         "modified_at": datetime.fromtimestamp(stat.st_mtime).strftime(
                             "%Y-%m-%d %H:%M:%S"
                         ),
+                        "capture_format": capture_format,
+                        "integrity_status": integrity_status,
                     }
                 )
             except Exception:
@@ -302,10 +395,12 @@ class RealAirWidsMonitor:
 
     async def replay_session_file(self, filename: str) -> dict[str, Any]:
         """Load a recorded .jsonl air session into WIDS for forensic analysis/replay."""
-        safe_name = Path(filename).name
+        safe_name = validate_filename(filename)
         target = self.sessions_dir / safe_name
         if not target.exists():
             raise FileNotFoundError(f"Không tìm thấy file phiên '{safe_name}'.")
+        if target.stat().st_size > MAX_RECORDING_BYTES:
+            raise ValueError("File replay vượt quá giới hạn 25 MB.")
 
         await self.stop()
         self.stop_recording()
@@ -314,19 +409,65 @@ class RealAirWidsMonitor:
 
         events_loaded = 0
         last_ts: float | None = None
-        for line in target.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            ts = float(row["ts"])
-            dissected = row["dissected"]
-            self.ingest_dissected(dissected, timestamp=ts)
-            last_ts = ts
-            events_loaded += 1
+        header: dict[str, Any] | None = None
+        previous_hash = GENESIS_HASH
+        integrity_verified = False
+        with target.open("r", encoding="utf-8") as handle:
+            for line_number, line in enumerate(handle, start=1):
+                if events_loaded >= MAX_REPLAY_EVENTS:
+                    raise ValueError("File replay vượt quá giới hạn số event an toàn.")
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"File capture có JSON không hợp lệ ở dòng {line_number}.") from exc
+                if not isinstance(row, dict):
+                    raise ValueError(f"File capture phải chứa object ở dòng {line_number}.")
+                if row.get("record_type") == "capture_header":
+                    if header is not None:
+                        raise ValueError("File capture chứa nhiều header.")
+                    if row.get("capture_format") != CAPTURE_FORMAT:
+                        raise ValueError("File capture có format không được hỗ trợ.")
+                    if row.get("schema_version") != 1:
+                        raise ValueError("File capture có schema version không được hỗ trợ.")
+                    header = row
+                    continue
+
+                if row.get("record_type") == "packet":
+                    if header is None:
+                        raise ValueError("File capture thiếu header phiên.")
+                    if row.get("session_id") != header.get("session_id"):
+                        raise ValueError("File capture có session_id không khớp.")
+                    try:
+                        previous_hash = verify_capture_packet(
+                            row,
+                            expected_sequence=events_loaded + 1,
+                            previous_hash=previous_hash,
+                        )
+                    except ValueError as exc:
+                        raise ValueError(f"File capture không toàn vẹn tại dòng {line_number}.") from exc
+                    integrity_verified = True
+                else:
+                    # Backward compatibility for recordings created before the
+                    # packet-capture schema was introduced.
+                    if header is not None:
+                        raise ValueError("File capture có record legacy sau header.")
+                try:
+                    ts = float(row["ts"])
+                    dissected = row["dissected"]
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError(f"File capture thiếu dữ liệu packet ở dòng {line_number}.") from exc
+                self.ingest_dissected(dissected, timestamp=ts)
+                last_ts = ts
+                events_loaded += 1
 
         return {
             "filename": safe_name,
             "events_loaded": events_loaded,
+            "capture_format": CAPTURE_FORMAT if header else "legacy_wids_jsonl",
+            "integrity_verified": integrity_verified,
             "snapshot": self.get_snapshot(now=last_ts),
         }
 
@@ -399,14 +540,23 @@ class RealAirWidsMonitor:
         if prev is not None and (now - prev) < self.config.alert_cooldown_s:
             return None
         self._last_fired[dedup_key] = now
+        self._alert_sequence += 1
         alert = RealAirAlert(
             timestamp=now,
             rule_id=rule_id,
             severity=severity,
             message=message,
             details=details,
+            alert_id=f"alert-{self._alert_sequence:06d}",
         )
         self._alerts.append(alert)
+        if len(self._alerts) > MAX_WIDS_ALERTS:
+            del self._alerts[:-MAX_WIDS_ALERTS]
+            active_ids = {item.alert_id for item in self._alerts}
+            self._alert_triage = {
+                key: value for key, value in self._alert_triage.items() if key in active_ids
+            }
+        self._alert_triage.setdefault(alert.alert_id, "NEW")
         return alert
 
     def _compute_jitter_stats(self, address: str) -> dict[str, Any]:
@@ -487,6 +637,51 @@ class RealAirWidsMonitor:
         }
         return self.ingest_dissected(dissected, timestamp=timestamp)
 
+    def simulate_packet_injection(
+        self,
+        *,
+        scenario: SimulationScenario,
+        address: str,
+        name: str,
+        vendor: str,
+        rssi: int,
+        count: int = 1,
+        interval_ms: float = 100.0,
+        payload_hex: str = "",
+    ) -> dict[str, Any]:
+        """Feed synthetic Advertisement packets into WIDS without RF transmission."""
+        if not 1 <= int(count) <= 100:
+            raise ValueError("Số packet mô phỏng phải nằm trong khoảng 1 đến 100.")
+        if not 0.0 <= float(interval_ms) <= 1000.0:
+            raise ValueError("Khoảng thời gian mô phỏng phải nằm trong khoảng 0 đến 1000 ms.")
+
+        start_ts = time.time()
+        all_alerts: list[RealAirAlert] = []
+        for index in range(int(count)):
+            dissected = build_simulated_advertisement(
+                scenario=scenario,
+                address=address,
+                name=name,
+                vendor=vendor,
+                rssi=rssi,
+                payload_hex=payload_hex,
+                sequence=index + 1,
+            )
+            packet_ts = start_ts + (index * float(interval_ms) / 1000.0)
+            all_alerts.extend(self.ingest_dissected(dissected, timestamp=packet_ts))
+
+        return {
+            "mode": "LAB_SIMULATION",
+            "simulation_only": True,
+            "transmitted": False,
+            "hardware_transmit": False,
+            "scenario": scenario,
+            "packets_generated": int(count),
+            "interval_ms": float(interval_ms),
+            "alerts": [alert.to_dict() for alert in all_alerts[-MAX_WIDS_ALERTS:]],
+            "wids": self.get_snapshot(),
+        }
+
     def ingest_dissected(
         self,
         dissected: dict[str, Any],
@@ -495,19 +690,20 @@ class RealAirWidsMonitor:
     ) -> list[RealAirAlert]:
         """Process a dissected BLE advertisement and evaluate WIDS, Behavioral & Privacy rules."""
         now = time.time() if timestamp is None else timestamp
-        if self._recording_fh is not None:
-            try:
-                compact = dict(dissected)
-                if "raw_adv" in compact:
-                    raw_adv = dict(compact["raw_adv"])
-                    raw_adv["raw_sections"] = []
-                    compact["raw_adv"] = raw_adv
-                self._recording_fh.write(
-                    json.dumps({"ts": now, "dissected": compact}, ensure_ascii=False) + "\n"
-                )
-                self._recorded_count += 1
-            except Exception:
-                pass
+        self._capture_packet(dissected, now)
+
+        runtime_source = (
+            "replay"
+            if self.replay_mode
+            else ("simulation" if dissected.get("simulation_only") else "live")
+        )
+        self._source_counts[runtime_source] = self._source_counts.get(runtime_source, 0) + 1
+        raw_adv = dissected.get("raw_adv") or {}
+        raw_sections = raw_adv.get("raw_sections") if isinstance(raw_adv, dict) else None
+        if isinstance(raw_sections, list) and raw_sections:
+            self._raw_sections_packets += 1
+        else:
+            self._raw_sections_missing += 1
 
         address = str(dissected["address"])
         norm_addr = address.upper()
@@ -529,6 +725,7 @@ class RealAirWidsMonitor:
         is_whitelisted = wl_entry is not None
 
         self._total_packets += 1
+        packet_id = self._total_packets
         self._prune(now)
 
         # Interval & Jitter calculation
@@ -545,6 +742,19 @@ class RealAirWidsMonitor:
         self._rssi_history[address].append({"t": round(now, 2), "rssi": rssi})
 
         entry = self._devices.get(address)
+        if entry is None and len(self._devices) >= MAX_WIDS_DEVICES:
+            oldest_address = min(
+                self._devices,
+                key=lambda item: self._devices[item].get("last_seen", 0),
+            )
+            self._devices.pop(oldest_address, None)
+            self._rssi_history.pop(oldest_address, None)
+            self._interval_samples.pop(oldest_address, None)
+            self._last_pkt_ts.pop(oldest_address, None)
+            self._per_mac_window.pop(oldest_address, None)
+            self._tracker_first_seen.pop(oldest_address, None)
+            self._ota_first_seen.pop(oldest_address, None)
+            self._last_fired.pop(oldest_address, None)
         display_name = (
             raw_name
             if not is_unnamed
@@ -628,22 +838,28 @@ class RealAirWidsMonitor:
             "estimated_distance_m": (dissected.get("proximity") or {}).get("estimated_distance_m"),
             "privacy_score": (dissected.get("privacy") or {}).get("score", 0),
             "privacy_level": (dissected.get("privacy") or {}).get("level", "LOW"),
+            "source": runtime_source,
+            "simulation_only": bool(dissected.get("simulation_only", False)),
             **jitter_info,
         }
 
         fp_key = dissected.get("fingerprint_key")
         if fp_key:
+            if fp_key not in self._fingerprint_macs and len(self._fingerprint_macs) >= MAX_WIDS_FINGERPRINTS:
+                fp_key = None
+        if fp_key:
             prev_fp = self._fingerprint_macs[fp_key].get(address)
-            self._fingerprint_macs[fp_key][address] = {
-                "address": address,
-                "name": display_name,
-                "vendor": merged_vendor,
-                "address_type": addr_info.get("address_type", "Unknown"),
-                "rotates": bool(addr_info.get("rotates", False)),
-                "first_seen": prev_fp["first_seen"] if prev_fp else now,
-                "last_seen": now,
-                "last_rssi": rssi,
-            }
+            if prev_fp is not None or len(self._fingerprint_macs[fp_key]) < MAX_WIDS_DEVICES:
+                self._fingerprint_macs[fp_key][address] = {
+                    "address": address,
+                    "name": display_name,
+                    "vendor": merged_vendor,
+                    "address_type": addr_info.get("address_type", "Unknown"),
+                    "rotates": bool(addr_info.get("rotates", False)),
+                    "first_seen": prev_fp["first_seen"] if prev_fp else now,
+                    "last_seen": now,
+                    "last_rssi": rssi,
+                }
 
         fired: list[RealAirAlert] = []
 
@@ -676,8 +892,9 @@ class RealAirWidsMonitor:
 
         # Rule 3: Same explicit Local Name advertised by multiple distinct MAC addresses.
         if not is_unnamed:
-            self._name_macs[raw_name][address] = {"ts": now, "vendor": merged_vendor}
-            if len(self._name_macs[raw_name]) >= 2:
+            if raw_name in self._name_macs or len(self._name_macs) < MAX_WIDS_DEVICES:
+                self._name_macs[raw_name][address] = {"ts": now, "vendor": merged_vendor}
+            if raw_name in self._name_macs and len(self._name_macs[raw_name]) >= 2:
                 distinct_macs = sorted(self._name_macs[raw_name].keys())
                 distinct_vendors = sorted(
                     {
@@ -809,7 +1026,133 @@ class RealAirWidsMonitor:
             if alert:
                 fired.append(alert)
 
+        self._packet_history.append(
+            {
+                "packet_id": packet_id,
+                "timestamp": now,
+                "source": runtime_source,
+                "capture_source": dissected.get("capture_source", "live_adapter"),
+                "simulation_only": bool(dissected.get("simulation_only", False)),
+                "alert_rule_ids": [alert.rule_id for alert in fired],
+                "dissected": bound_dissected(dissected),
+            }
+        )
+        for alert in fired:
+            alert.details.setdefault("packet_id", packet_id)
         return fired
+
+    def _capture_packet(self, dissected: dict[str, Any], timestamp: float) -> None:
+        """Append one chained packet record without interrupting live WIDS processing."""
+        if self._recording_fh is None or self._recording_session_id is None:
+            return
+        try:
+            record = build_capture_packet(
+                session_id=self._recording_session_id,
+                sequence=self._recording_sequence + 1,
+                timestamp=timestamp,
+                dissected=dissected,
+                previous_hash=self._recording_last_hash,
+            )
+            line = json_line(record)
+            line_size = len(line.encode("utf-8"))
+            if (
+                self._recorded_count >= MAX_RECORDING_EVENTS
+                or self._recording_bytes + line_size > MAX_RECORDING_BYTES
+            ):
+                self.last_error = "Packet capture đạt giới hạn an toàn và đã tự dừng."
+                self._recording_limit_reached = True
+                self._capture_dropped_count += 1
+                self.stop_recording()
+                return
+            self._recording_fh.write(line)
+            self._recording_fh.flush()
+            self._recording_bytes += line_size
+            self._recorded_count += 1
+            self._recording_sequence += 1
+            self._recording_last_hash = record["packet_hash"]
+            if self._recording_first_ts is None:
+                self._recording_first_ts = timestamp
+            self._recording_last_ts = timestamp
+        except Exception:
+            self.last_error = "Không thể ghi packet capture; WIDS vẫn tiếp tục giám sát."
+            self._capture_dropped_count += 1
+
+    def get_packet_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Return compact recent packet rows for the WIDS UI."""
+        bounded_limit = max(1, min(int(limit), MAX_PACKET_HISTORY))
+        rows: list[dict[str, Any]] = []
+        for item in list(self._packet_history)[-bounded_limit:][::-1]:
+            dissected = item["dissected"]
+            raw_adv = dissected.get("raw_adv") or {}
+            rows.append(
+                {
+                    "packet_id": item["packet_id"],
+                    "timestamp": item["timestamp"],
+                    "source": item["source"],
+                    "capture_source": item["capture_source"],
+                    "simulation_only": item["simulation_only"],
+                    "address": dissected.get("address"),
+                    "name": dissected.get("name"),
+                    "vendor": dissected.get("vendor"),
+                    "rssi": dissected.get("rssi"),
+                    "raw_sections_available": bool(raw_adv.get("raw_sections")),
+                    "raw_section_count": len(raw_adv.get("raw_sections") or []),
+                    "alert_rule_ids": item["alert_rule_ids"],
+                }
+            )
+        return rows
+
+    def get_packet_detail(self, packet_id: int) -> dict[str, Any]:
+        """Return one bounded packet dissection for the local inspector."""
+        for item in self._packet_history:
+            if item["packet_id"] == int(packet_id):
+                return dict(item)
+        raise KeyError(packet_id)
+
+    def triage_alert(self, alert_id: str, status: str) -> dict[str, Any]:
+        """Update a local analyst triage state for one WIDS alert."""
+        allowed = {"NEW", "REVIEWED", "SUPPRESSED", "TRUSTED"}
+        if status not in allowed:
+            raise ValueError("Trạng thái triage không được hỗ trợ.")
+        for alert in self._alerts:
+            if alert.alert_id == alert_id:
+                self._alert_triage[alert_id] = status
+                result = alert.to_dict()
+                result["triage_status"] = status
+                return result
+        raise KeyError(alert_id)
+
+    def export_recording_text(self, *, privacy_safe: bool = True) -> str:
+        """Return the latest capture as bounded JSONL, optionally redacted for sharing."""
+        if self._recording_fh is not None:
+            try:
+                self._recording_fh.flush()
+            except Exception:
+                pass
+        if self._recording_path is None or not self._recording_path.exists():
+            return ""
+        output: list[str] = []
+        total_bytes = 0
+        try:
+            with self._recording_path.open("r", encoding="utf-8") as handle:
+                for line in handle:
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if privacy_safe:
+                        row = redact_evidence(row)
+                    rendered = json_line(row)
+                    rendered_size = len(rendered.encode("utf-8"))
+                    if total_bytes + rendered_size > MAX_RECORDING_BYTES:
+                        break
+                    output.append(rendered)
+                    total_bytes += rendered_size
+        except OSError:
+            return ""
+        return "".join(output)
 
     def get_privacy_groups(self) -> list[dict[str, Any]]:
         """Return correlated MAC groups distinguishing handover rotation vs shared profile."""
@@ -894,6 +1237,19 @@ class RealAirWidsMonitor:
             "unique_macs_window": len(self._per_mac_window),
             "total_devices_seen": len(self._devices),
             "total_packets": self._total_packets,
+            "source_counts": dict(self._source_counts),
+            "capture_quality": {
+                "total_packets": self._total_packets,
+                "raw_sections_packets": self._raw_sections_packets,
+                "raw_sections_missing": self._raw_sections_missing,
+                "raw_sections_coverage_pct": round(
+                    (self._raw_sections_packets / self._total_packets) * 100, 1
+                )
+                if self._total_packets
+                else 0.0,
+                "capture_dropped_count": self._capture_dropped_count,
+                "packet_history_limit": MAX_PACKET_HISTORY,
+            },
             "alert_count": len(self._alerts),
             "calibration": dict(self._calibration),
             "recording": self.get_recording_status(),
@@ -903,10 +1259,17 @@ class RealAirWidsMonitor:
             "watched_address": watch_address,
             "watched_rssi_history": watched_history,
             "devices": recent_devices,
-            "alerts": [a.to_dict() for a in reversed(self._alerts[-50:])],
+            "alerts": [
+                {
+                    **a.to_dict(),
+                    "triage_status": self._alert_triage.get(a.alert_id, "NEW"),
+                }
+                for a in reversed(self._alerts[-50:])
+            ],
+            "packet_history": self.get_packet_history(),
         }
 
-    def export_devices_csv(self) -> str:
+    def export_devices_csv(self, *, privacy_safe: bool = False) -> str:
         """Export observed real-air devices including dwell time and jitter stats as CSV."""
         buf = io.StringIO()
         writer = csv.writer(buf)
@@ -933,11 +1296,11 @@ class RealAirWidsMonitor:
         for dev in sorted(self._devices.values(), key=lambda d: d["rssi"], reverse=True):
             writer.writerow(
                 [
-                    dev["address"],
-                    dev["name"],
-                    dev["vendor"],
-                    dev["address_type"],
-                    dev["category"],
+                    csv_safe_text(redact_identifier(dev["address"]) if privacy_safe else dev["address"]),
+                    csv_safe_text(redact_identifier(dev["name"]) if privacy_safe else dev["name"]),
+                    csv_safe_text(redact_identifier(dev["vendor"]) if privacy_safe else dev["vendor"]),
+                    csv_safe_text(dev["address_type"]),
+                    csv_safe_text(dev["category"]),
                     dev["rssi"],
                     dev["tx_power"] if dev["tx_power"] is not None else "",
                     dev["estimated_distance_m"] if dev["estimated_distance_m"] is not None else "",
@@ -948,7 +1311,7 @@ class RealAirWidsMonitor:
                     dev.get("jitter_ms") if dev.get("jitter_ms") is not None else "",
                     dev.get("dwell_seconds", 0),
                     dev.get("sessions_count", 1),
-                    "; ".join(dev.get("frames", [])),
+                    csv_safe_text("; ".join(dev.get("frames", []))),
                 ]
             )
         return buf.getvalue()

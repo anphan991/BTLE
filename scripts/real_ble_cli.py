@@ -21,6 +21,7 @@ from ble_core.exporters import (  # noqa: E402
     save_text_output,
 )
 from ble_core.schema import with_document_metadata  # noqa: E402
+from ble_core.validation import bounded_duration  # noqa: E402
 from blue_team_wids.real_air_wids import RealAirWidsMonitor  # noqa: E402
 from red_team.real_ble_auditor import (  # noqa: E402
     BluetoothUnavailableError,
@@ -62,7 +63,8 @@ async def cmd_scan(
     output_path: str | None,
 ) -> None:
     devices = await scan_real_ble_devices(
-        duration_s=duration, scanning_mode=scanning_mode
+        duration_s=bounded_duration(duration, minimum=1.0, maximum=15.0),
+        scanning_mode=scanning_mode,
     )
     table_text = format_scan_table(devices)
     if verbose and fmt == "table":
@@ -164,10 +166,11 @@ async def cmd_write(
     with_response: bool,
     fmt: str,
     output_path: str | None,
+    authorized: bool,
 ) -> None:
     payload = parse_write_payload(raw_data, encoding=encoding)  # type: ignore[arg-type]
     res = await write_gatt_characteristic_once(
-        address, char_uuid, payload, response=with_response
+        address, char_uuid, payload, response=with_response, authorized=authorized
     )
     table_text = (
         f"Target        : {res['name']} ({res['address']})\n"
@@ -196,6 +199,7 @@ async def cmd_write(
 
 
 async def cmd_monitor(duration: float, csv_out: str | None) -> None:
+    duration = bounded_duration(duration, minimum=2.0, maximum=300.0)
     monitor = RealAirWidsMonitor()
     await monitor.start()
     print(f"Monitoring real 2.4 GHz BLE air traffic for {duration}s...")
@@ -263,6 +267,11 @@ def main() -> None:
     p_write.add_argument("-d", "--data", required=True, help="Payload text or hex bytes")
     p_write.add_argument("--encoding", choices=["utf8", "hex"], default="utf8")
     p_write.add_argument("--no-response", action="store_true", help="Use Write Without Response")
+    p_write.add_argument(
+        "--authorized",
+        action="store_true",
+        help="Xác nhận target thuộc scope kiểm tra được phép",
+    )
     _add_format_args(p_write)
 
     p_mon = sub.add_parser("monitor", help="Run real-time passive BLE Air WIDS monitor")
@@ -295,6 +304,7 @@ def main() -> None:
                     not args.no_response,
                     args.format,
                     args.output,
+                    args.authorized,
                 )
             )
         elif args.command == "monitor":

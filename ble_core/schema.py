@@ -70,13 +70,13 @@ def normalize_gatt_payload(
     else:
         raise ValueError("GATT JSON phải chứa mảng 'gatt_tree'.")
 
-    report["findings"] = normalize_findings(report.get("findings") or [])
+    report["findings"] = normalize_findings(report.get("findings") or [], source=source)
     report["severity_counts"] = summarize_findings(report["findings"])
     report["finding_confidence_counts"] = summarize_confidence(report["findings"])
     return with_document_metadata(report, document_type="gatt_audit", source=source)
 
 
-def normalize_finding(finding: dict[str, Any]) -> dict[str, Any]:
+def normalize_finding(finding: dict[str, Any], *, source: str = "live") -> dict[str, Any]:
     """Return one finding with explicit evidence, verification and confidence."""
     if not isinstance(finding, dict):
         raise ValueError("Finding phải là một object.")
@@ -119,12 +119,18 @@ def normalize_finding(finding: dict[str, Any]) -> dict[str, Any]:
         if result["verification"] == "OBSERVED"
         else "configuration_indicator",
     )
+    if source == "import":
+        result["verification"] = "IMPORTED_UNVERIFIED"
+        result["evidence_type"] = "imported_data"
+        result["confidence"] = "LOW"
     return result
 
 
-def normalize_findings(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def normalize_findings(
+    findings: list[dict[str, Any]], *, source: str = "live"
+) -> list[dict[str, Any]]:
     """Normalize all findings while preserving project-specific extension fields."""
-    return [normalize_finding(item) for item in findings]
+    return [normalize_finding(item, source=source) for item in findings]
 
 
 def summarize_findings(findings: list[dict[str, Any]]) -> dict[str, int]:

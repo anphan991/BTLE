@@ -1,0 +1,22 @@
+name: BTLE quality
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  offline-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: python -m pip install -r requirements.txt
+      - run: python -m compileall -q ble_core red_team web_ui scripts tests mcp_server
+      - run: node --check web_ui/static/app.js
+      - run: python scripts/verify_offline.py
+      - run: python scripts/verify_web_ui.py

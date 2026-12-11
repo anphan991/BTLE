@@ -8,6 +8,7 @@ import csv
 import hashlib
 import io
 import json
+import secrets
 from pathlib import Path
 import time
 from typing import Any, Literal
@@ -17,11 +18,12 @@ from bleak.backends.device import BLEDevice
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ble_core.audit import AuditTrail
 from ble_core.exporters import format_enum_markdown, format_scan_markdown
 from ble_core.hex_inspector import inspect_hex_payload
+from ble_core.injection_simulator import normalize_simulation_payload
 from ble_core.security_intel import (
     compare_gatt_snapshots,
     get_protocol_explanation,
@@ -33,6 +35,19 @@ from ble_core.schema import (
     normalize_gatt_payload,
     normalize_scan_payload,
     with_document_metadata,
+)
+from ble_core.validation import (
+    validate_filename,
+    validate_import_payload,
+    validate_label,
+    redact_evidence,
+    redact_identifier,
+    MAX_EVIDENCE_BYTES,
+    MAX_IMPORT_JSON_BYTES,
+    MAX_RECORDING_BYTES,
+    csv_safe_text,
+    validate_target,
+    validate_uuid,
 )
 from ble_core.windows_bonded import audit_windows_bonded_devices
 from blue_team_wids.real_air_wids import RealAirWidsMonitor
@@ -49,84 +64,181 @@ STATIC_DIR = BASE_DIR / "static"
 FIXTURES_DIR = BASE_DIR.parent / "fixtures"
 
 
-class ScanRequest(BaseModel):
-    duration: float = 4.0
+class _RequestModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class ScanRequest(_RequestModel):
+    duration: float = Field(4.0, ge=1.0, le=15.0)
     scanning_mode: Literal["active", "passive"] = "active"
 
 
-class InspectRequest(BaseModel):
-    address: str
+class InspectRequest(_RequestModel):
+    address: str = Field(..., min_length=1, max_length=128)
     read_chars: bool = True
     keep_connected: bool = True
 
+    @field_validator("address")
+    @classmethod
+    def validate_address(cls, value: str) -> str:
+        return validate_target(value)
 
-class CharActionRequest(BaseModel):
-    uuid: str
+
+class CharActionRequest(_RequestModel):
+    uuid: str = Field(..., min_length=4, max_length=64)
+
+    @field_validator("uuid")
+    @classmethod
+    def validate_char_uuid(cls, value: str) -> str:
+        return validate_uuid(value)
 
 
-class CharWriteRequest(BaseModel):
-    uuid: str
-    data: str
+class CharWriteRequest(CharActionRequest):
+    data: str = Field(..., min_length=1, max_length=2048)
     encoding: Literal["utf8", "hex"] = "utf8"
     response: bool = True
     authorized: bool = False
+    scope_token: str | None = Field(default=None, min_length=20, max_length=128)
 
 
-class RateLimitRequest(BaseModel):
-    uuid: str
-    count: int = 15
+class ScopeAuthorizeRequest(_RequestModel):
+    address: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("address")
+    @classmethod
+    def validate_scope_address(cls, value: str) -> str:
+        return validate_target(value)
 
 
-class SnapshotSaveRequest(BaseModel):
-    label: str = ""
+class RateLimitRequest(CharActionRequest):
+    count: int = Field(15, ge=1, le=100)
 
 
-class SnapshotDiffRequest(BaseModel):
-    before_id: str
-    after_id: str
+class SnapshotSaveRequest(_RequestModel):
+    label: str = Field("", max_length=80)
+
+    @field_validator("label")
+    @classmethod
+    def validate_snapshot_label(cls, value: str) -> str:
+        return validate_label(value)
 
 
-class HexInspectRequest(BaseModel):
-    hex: str
+class SnapshotDiffRequest(_RequestModel):
+    before_id: str = Field(..., min_length=1, max_length=128)
+    after_id: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("before_id", "after_id")
+    @classmethod
+    def validate_snapshot_id(cls, value: str) -> str:
+        return validate_target(value, field="snapshot_id")
 
 
-class WatchRequest(BaseModel):
-    address: str | None = None
+class HexInspectRequest(_RequestModel):
+    hex: str = Field(..., min_length=1, max_length=3072)
 
 
-class WhitelistAddRequest(BaseModel):
-    address: str
-    label: str = ""
-    expected_vendor: str = ""
+class WatchRequest(_RequestModel):
+    address: str | None = Field(default=None, max_length=128)
+
+    @field_validator("address")
+    @classmethod
+    def validate_watch_address(cls, value: str | None) -> str | None:
+        return validate_target(value) if value else None
 
 
-class WhitelistRemoveRequest(BaseModel):
-    address: str
+class WhitelistAddRequest(_RequestModel):
+    address: str = Field(..., min_length=1, max_length=128)
+    label: str = Field("", max_length=80)
+    expected_vendor: str = Field("", max_length=80)
+
+    @field_validator("address")
+    @classmethod
+    def validate_whitelist_address(cls, value: str) -> str:
+        return validate_target(value)
+
+    @field_validator("label", "expected_vendor")
+    @classmethod
+    def validate_whitelist_text(cls, value: str) -> str:
+        return validate_label(value)
 
 
-class BaselineModeRequest(BaseModel):
+class WhitelistRemoveRequest(_RequestModel):
+    address: str = Field(..., min_length=1, max_length=128)
+
+    @field_validator("address")
+    @classmethod
+    def validate_remove_address(cls, value: str) -> str:
+        return validate_target(value)
+
+
+class BaselineModeRequest(_RequestModel):
     enforce_baseline: bool
 
 
-class CalibrateRequest(BaseModel):
-    duration: float = 8.0
+class CalibrateRequest(_RequestModel):
+    duration: float = Field(8.0, ge=3.0, le=20.0)
 
 
-class ThresholdsRequest(BaseModel):
-    flood_threshold: int | None = None
-    mac_burst_threshold: int | None = None
+class ThresholdsRequest(_RequestModel):
+    flood_threshold: int | None = Field(default=None, ge=10, le=100000)
+    mac_burst_threshold: int | None = Field(default=None, ge=5, le=100000)
 
 
-class RecordStartRequest(BaseModel):
-    label: str = ""
+class InjectionSimulationRequest(_RequestModel):
+    scenario: Literal["flood", "hid", "ota", "tracker", "custom"] = "custom"
+    address: str = Field("F0:00:00:00:00:01", min_length=1, max_length=128)
+    name: str = Field("Lab Injection Beacon", min_length=1, max_length=80)
+    vendor: str = Field("Lab Simulator", min_length=1, max_length=80)
+    rssi: int = Field(-48, ge=-100, le=0)
+    count: int = Field(1, ge=1, le=100)
+    interval_ms: float = Field(100.0, ge=0.0, le=1000.0)
+    payload_hex: str = Field("", max_length=3072)
+
+    @field_validator("address")
+    @classmethod
+    def validate_simulation_address(cls, value: str) -> str:
+        return validate_target(value, field="simulation_address")
+
+    @field_validator("name", "vendor")
+    @classmethod
+    def validate_simulation_labels(cls, value: str) -> str:
+        return validate_label(value, field="simulation_label")
+
+    @field_validator("payload_hex")
+    @classmethod
+    def validate_simulation_hex(cls, value: str) -> str:
+        return normalize_simulation_payload(value)
 
 
-class ReplayRequest(BaseModel):
-    filename: str
+class AlertTriageRequest(_RequestModel):
+    status: Literal["NEW", "REVIEWED", "SUPPRESSED", "TRUSTED"]
 
 
-class ImportJsonRequest(BaseModel):
+class RecordStartRequest(_RequestModel):
+    label: str = Field("", max_length=80)
+
+    @field_validator("label")
+    @classmethod
+    def validate_record_label(cls, value: str) -> str:
+        return validate_label(value)
+
+
+class ReplayRequest(_RequestModel):
+    filename: str = Field(..., min_length=1, max_length=255)
+
+    @field_validator("filename")
+    @classmethod
+    def validate_replay_filename(cls, value: str) -> str:
+        return validate_filename(value)
+
+
+class ImportJsonRequest(_RequestModel):
     payload: dict[str, Any]
+
+    @field_validator("payload")
+    @classmethod
+    def validate_import(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return validate_import_payload(value)
 
 
 class RealBleOrchestrator:
@@ -142,6 +254,8 @@ class RealBleOrchestrator:
         self.watched_address: str | None = None
         self.session_source = "empty"
         self.audit = AuditTrail()
+        self.websocket_token = secrets.token_urlsafe(32)
+        self._scope_tokens: dict[str, tuple[str, float]] = {}
         self.last_scan: dict[str, Any] = {
             "status": "never",
             "duration_s": None,
@@ -153,6 +267,7 @@ class RealBleOrchestrator:
         }
 
     async def stop(self) -> None:
+        self._scope_tokens.clear()
         self.air_wids.stop_recording()
         await self.air_wids.stop()
         await self.gatt_session.disconnect()
@@ -228,6 +343,7 @@ class RealBleOrchestrator:
     async def run_inspect(
         self, address: str, read_chars: bool, keep_connected: bool
     ) -> dict[str, Any]:
+        self._scope_tokens.clear()
         adv_info = self.find_scanned_device(address)
         cached_dev = self._ble_device_cache.get(address.upper())
         report = await self.gatt_session.connect_and_inspect(
@@ -312,12 +428,37 @@ class RealBleOrchestrator:
             "wids": self.air_wids.get_snapshot(watch_address=self.watched_address),
             "session_source": self.session_source,
             "session": self.audit.snapshot(),
+            "websocket_token": self.websocket_token,
         }
 
-    def export_devices_csv(self) -> str:
+    def authorize_gatt_write_scope(self, address: str) -> dict[str, Any]:
+        normalized = validate_target(address).upper()
+        if not self.gatt_session.connected or self.gatt_session.address.upper() != normalized:
+            raise PermissionError("Chỉ cấp scope Write cho phiên GATT đang kết nối đúng target.")
+        token = secrets.token_urlsafe(24)
+        expires_at = time.time() + 300.0
+        self._scope_tokens[normalized] = (token, expires_at)
+        self.audit.log(
+            "gatt_scope_authorized",
+            target=normalized,
+            details={"expires_in_s": 300, "one_write": True},
+        )
+        return {"scope_token": token, "target": normalized, "expires_at": expires_at}
+
+    def consume_gatt_write_scope(self, address: str, token: str | None) -> bool:
+        if not address:
+            return False
+        normalized = validate_target(address).upper()
+        stored = self._scope_tokens.pop(normalized, None)
+        if not stored or not token:
+            return False
+        expected, expires_at = stored
+        return time.time() < expires_at and secrets.compare_digest(expected, token)
+
+    def export_devices_csv(self, *, privacy_safe: bool = False) -> str:
         """Export WIDS radar devices if present, else fall back to latest scan results."""
         if self.air_wids._devices:
-            return self.air_wids.export_devices_csv()
+            return self.air_wids.export_devices_csv(privacy_safe=privacy_safe)
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(
@@ -337,16 +478,16 @@ class RealBleOrchestrator:
         for dev in self.scanned_devices:
             writer.writerow(
                 [
-                    dev["address"],
-                    dev["name"],
-                    dev["vendor"],
-                    (dev.get("address_info") or {}).get("address_type", "Unknown"),
-                    (dev.get("ecosystem") or {}).get("category", "Generic BLE"),
+                    csv_safe_text(redact_identifier(dev["address"]) if privacy_safe else dev["address"]),
+                    csv_safe_text(redact_identifier(dev["name"]) if privacy_safe else dev["name"]),
+                    csv_safe_text(redact_identifier(dev["vendor"]) if privacy_safe else dev["vendor"]),
+                    csv_safe_text((dev.get("address_info") or {}).get("address_type", "Unknown")),
+                    csv_safe_text((dev.get("ecosystem") or {}).get("category", "Generic BLE")),
                     dev["rssi"],
                     dev["tx_power"] if dev.get("tx_power") is not None else "",
                     (dev.get("proximity") or {}).get("estimated_distance_m", ""),
                     (dev.get("privacy") or {}).get("score", 0),
-                    "; ".join((dev.get("ecosystem") or {}).get("frames", [])),
+                    csv_safe_text("; ".join((dev.get("ecosystem") or {}).get("frames", []))),
                 ]
             )
         return buf.getvalue()
@@ -371,6 +512,20 @@ app = FastAPI(
 
 @app.middleware("http")
 async def disable_static_cache(request, call_next):
+    host = request.headers.get("host", "127.0.0.1:8000")
+    host_name = host.split(":", 1)[0].strip("[]").lower()
+    if host_name not in {"localhost", "127.0.0.1", "::1"}:
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "BTLE Web UI chỉ hỗ trợ truy cập local loopback."},
+        )
+    if request.url.path == "/api/import/json":
+        content_length = request.headers.get("content-length")
+        if content_length and int(content_length) > MAX_IMPORT_JSON_BYTES:
+            return JSONResponse(
+                status_code=413,
+                content={"detail": "JSON import vượt quá giới hạn 2 MB."},
+            )
     response = await call_next(request)
     if request.url.path == "/" or request.url.path.startswith("/static/"):
         response.headers["Cache-Control"] = "no-store, max-age=0"
@@ -395,26 +550,36 @@ def _hardware_status(orch: RealBleOrchestrator) -> dict[str, Any]:
     }
 
 
-def _session_export_payload(orch: RealBleOrchestrator) -> dict[str, Any]:
+def _session_export_payload(
+    orch: RealBleOrchestrator, *, privacy_safe: bool = False
+) -> dict[str, Any]:
+    payload = {
+        "hardware": _hardware_status(orch),
+        "scanned_devices": orch.scanned_devices,
+        "inspected_gatt": orch.gatt_session.last_report,
+        "gatt_session": orch.gatt_session.get_state(),
+        "wids": orch.air_wids.get_snapshot(watch_address=orch.watched_address),
+        "session_source": orch.session_source,
+        "session": orch.audit.snapshot(),
+        "audit_events": orch.audit.events(),
+    }
+    if privacy_safe:
+        payload = redact_evidence(payload)
     return with_document_metadata(
-        {
-            "hardware": _hardware_status(orch),
-            "scanned_devices": orch.scanned_devices,
-            "inspected_gatt": orch.gatt_session.last_report,
-            "gatt_session": orch.gatt_session.get_state(),
-            "wids": orch.air_wids.get_snapshot(watch_address=orch.watched_address),
-            "session_source": orch.session_source,
-            "session": orch.audit.snapshot(),
-            "audit_events": orch.audit.events(),
-        },
+        payload,
         document_type="btle_session",
         source=orch.session_source,
     )
 
 
-def _render_current_report(orch: RealBleOrchestrator) -> str:
+def _render_current_report(
+    orch: RealBleOrchestrator, *, privacy_safe: bool = False
+) -> str:
     inspected = orch.gatt_session.last_report
     wids_snap = orch.air_wids.get_snapshot(watch_address=orch.watched_address)
+    if privacy_safe:
+        inspected = redact_evidence(inspected)
+        wids_snap = redact_evidence(wids_snap)
     return render_security_report(
         target_name=inspected.get("name", "Môi trường BLE"),
         target_address=inspected.get("address", "Adapter Bluetooth Laptop"),
@@ -537,10 +702,26 @@ async def api_gatt_inspect(payload: InspectRequest) -> dict[str, Any]:
 @app.post("/api/gatt/disconnect")
 async def api_gatt_disconnect() -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
+    orch._scope_tokens.clear()
     target = orch.gatt_session.address or None
     result = await orch.gatt_session.disconnect()
     orch.audit.log("gatt_disconnect", target=target)
     return result
+
+
+@app.post("/api/gatt/scope/authorize")
+async def api_gatt_scope_authorize(payload: ScopeAuthorizeRequest) -> dict[str, Any]:
+    orch: RealBleOrchestrator = app.state.orch
+    try:
+        return orch.authorize_gatt_write_scope(payload.address)
+    except PermissionError as exc:
+        orch.audit.log(
+            "gatt_scope_authorize",
+            success=False,
+            target=payload.address,
+            details={"error": str(exc)},
+        )
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @app.post("/api/gatt/read")
@@ -564,12 +745,15 @@ async def api_gatt_read(payload: CharActionRequest) -> dict[str, Any]:
 async def api_gatt_write(payload: CharWriteRequest) -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
     target = orch.gatt_session.address or None
-    if not payload.authorized:
+    if (
+        not payload.authorized
+        or not orch.consume_gatt_write_scope(target or "", payload.scope_token)
+    ):
         orch.audit.log(
             "gatt_write_blocked",
             success=False,
             target=target,
-            details={"uuid": payload.uuid, "reason": "scope_confirmation_required"},
+            details={"uuid": payload.uuid, "reason": "server_scope_token_required"},
         )
         raise HTTPException(
             status_code=403,
@@ -608,6 +792,7 @@ async def api_gatt_write(payload: CharWriteRequest) -> dict[str, Any]:
 @app.post("/api/gatt/pair")
 async def api_gatt_pair() -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
+    orch._scope_tokens.clear()
     try:
         result = await orch.gatt_session.test_pairing()
         orch.audit.log(
@@ -745,6 +930,46 @@ async def api_wids_stop() -> dict[str, Any]:
     return result
 
 
+@app.get("/api/wids/packets")
+async def api_wids_packets(limit: int = 50) -> dict[str, Any]:
+    orch: RealBleOrchestrator = app.state.orch
+    bounded_limit = max(1, min(int(limit), 100))
+    snapshot = orch.air_wids.get_snapshot(watch_address=orch.watched_address)
+    return {
+        "packets": orch.air_wids.get_packet_history(limit=bounded_limit),
+        "source_counts": snapshot["source_counts"],
+        "capture_quality": snapshot["capture_quality"],
+    }
+
+
+@app.get("/api/wids/packets/{packet_id}")
+async def api_wids_packet_detail(packet_id: int) -> dict[str, Any]:
+    orch: RealBleOrchestrator = app.state.orch
+    try:
+        packet = orch.air_wids.get_packet_detail(packet_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy packet trong bộ nhớ WIDS.") from exc
+    orch.audit.log("wids_packet_detail", target=str(packet_id))
+    return {"packet": packet}
+
+
+@app.post("/api/wids/alerts/{alert_id}/triage")
+async def api_wids_alert_triage(alert_id: str, payload: AlertTriageRequest) -> dict[str, Any]:
+    orch: RealBleOrchestrator = app.state.orch
+    try:
+        alert = orch.air_wids.triage_alert(alert_id, payload.status)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy alert trong bộ nhớ WIDS.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    orch.audit.log(
+        "wids_alert_triage",
+        target=alert_id,
+        details={"status": payload.status, "rule_id": alert.get("rule_id")},
+    )
+    return {"alert": alert, "wids": orch.air_wids.get_snapshot(watch_address=orch.watched_address)}
+
+
 @app.post("/api/wids/reset")
 async def api_wids_reset() -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
@@ -790,6 +1015,41 @@ async def api_wids_thresholds(payload: ThresholdsRequest) -> dict[str, Any]:
     }
 
 
+@app.post("/api/wids/injection/simulate")
+async def api_wids_injection_simulate(payload: InjectionSimulationRequest) -> dict[str, Any]:
+    orch: RealBleOrchestrator = app.state.orch
+    try:
+        result = orch.air_wids.simulate_packet_injection(
+            scenario=payload.scenario,
+            address=payload.address,
+            name=payload.name,
+            vendor=payload.vendor,
+            rssi=payload.rssi,
+            count=payload.count,
+            interval_ms=payload.interval_ms,
+            payload_hex=payload.payload_hex,
+        )
+    except ValueError as exc:
+        orch.audit.log(
+            "wids_injection_simulation",
+            success=False,
+            target=payload.address,
+            details={"scenario": payload.scenario, "error": str(exc), "transmitted": False},
+        )
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    orch.audit.log(
+        "wids_injection_simulation",
+        target=payload.address,
+        details={
+            "scenario": payload.scenario,
+            "packets_generated": result["packets_generated"],
+            "payload_len": len(bytes.fromhex(payload.payload_hex)) if payload.payload_hex else 0,
+            "transmitted": False,
+        },
+    )
+    return result
+
+
 @app.post("/api/wids/record/start")
 async def api_wids_record_start(payload: RecordStartRequest | None = None) -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
@@ -813,6 +1073,24 @@ async def api_wids_record_stop() -> dict[str, Any]:
 @app.get("/api/wids/sessions")
 async def api_wids_sessions() -> dict[str, Any]:
     return {"sessions": app.state.orch.air_wids.list_recorded_sessions()}
+
+
+@app.get("/api/wids/sessions/{filename}")
+async def api_wids_session_download(filename: str) -> Response:
+    try:
+        safe_name = validate_filename(filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    path = app.state.orch.air_wids.sessions_dir / safe_name
+    if not path.exists() or not path.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy file packet capture.")
+    if path.stat().st_size > MAX_RECORDING_BYTES:
+        raise HTTPException(status_code=413, detail="File packet capture vượt quá giới hạn an toàn.")
+    return Response(
+        content=path.read_bytes(),
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
+    )
 
 
 @app.post("/api/wids/replay")
@@ -912,7 +1190,7 @@ async def api_export_markdown() -> Response:
 async def api_export_json() -> Response:
     orch: RealBleOrchestrator = app.state.orch
     orch.audit.log("export_session", target="json")
-    payload = _session_export_payload(orch)
+    payload = _session_export_payload(orch, privacy_safe=True)
     return JSONResponse(
         content=payload,
         headers={
@@ -936,19 +1214,20 @@ async def api_export_devices_csv() -> Response:
 
 @app.get("/api/export/evidence")
 async def api_export_evidence() -> Response:
-    """Export a self-contained evidence package for one local session."""
+    """Export a privacy-safe evidence package for one local session."""
     orch: RealBleOrchestrator = app.state.orch
     orch.audit.log("export_evidence", target="zip")
-    session_payload = _session_export_payload(orch)
-    report_html = _render_current_report(orch)
+    session_payload = _session_export_payload(orch, privacy_safe=True)
+    report_html = _render_current_report(orch, privacy_safe=True)
     audit_lines = "\n".join(
         json.dumps(item, ensure_ascii=False, separators=(",", ":"))
-        for item in orch.audit.events()
+        for item in redact_evidence(orch.audit.events())
     )
     gatt_lines = "\n".join(
         json.dumps(item, ensure_ascii=False, separators=(",", ":"))
-        for item in orch.gatt_session.get_state().get("gatt_events", [])
+        for item in redact_evidence(orch.gatt_session.get_state().get("gatt_events", []))
     )
+    packet_capture_lines = orch.air_wids.export_recording_text(privacy_safe=True)
     files = [
         "manifest.json",
         "btle_session.json",
@@ -956,20 +1235,15 @@ async def api_export_evidence() -> Response:
         "devices.csv",
         "audit.jsonl",
         "gatt_events.jsonl",
+        "packet_capture.jsonl",
         "wids_session_index.json",
+        "privacy_notice.json",
     ]
-    recording_name = orch.air_wids.get_recording_status().get("file")
-    recording_path: Path | None = None
-    if recording_name:
-        safe_name = Path(recording_name).name
-        candidate = orch.air_wids.sessions_dir / safe_name
-        if candidate.exists() and candidate.is_file():
-            recording_path = candidate
-            files.append(f"wids/{safe_name}")
 
     manifest = {
         "schema_version": session_payload["schema_version"],
         "document_type": "btle_evidence_package",
+        "privacy_safe": True,
         "session": session_payload["session"],
         "files": files,
     }
@@ -978,17 +1252,37 @@ async def api_export_evidence() -> Response:
         bundle.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         bundle.writestr("btle_session.json", json.dumps(session_payload, ensure_ascii=False, indent=2))
         bundle.writestr("report.html", report_html)
-        bundle.writestr("devices.csv", orch.export_devices_csv())
+        bundle.writestr("devices.csv", orch.export_devices_csv(privacy_safe=True))
         bundle.writestr("audit.jsonl", audit_lines + ("\n" if audit_lines else ""))
         bundle.writestr("gatt_events.jsonl", gatt_lines + ("\n" if gatt_lines else ""))
+        bundle.writestr("packet_capture.jsonl", packet_capture_lines)
         bundle.writestr(
             "wids_session_index.json",
             json.dumps(orch.air_wids.list_recorded_sessions(), ensure_ascii=False, indent=2),
         )
-        if recording_path is not None:
-            bundle.writestr(f"wids/{recording_path.name}", recording_path.read_bytes())
+        bundle.writestr(
+            "privacy_notice.json",
+            json.dumps(
+                {
+                    "privacy_safe": True,
+                    "redacted": [
+                        "device identifiers",
+                        "raw GATT payloads",
+                        "notification values",
+                        "raw Advertisement sections",
+                    ],
+                    "included": ["redacted packet_capture.jsonl"],
+                    "note": "Review the local capture separately when raw Advertisement bytes are required.",
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+        )
+    archive_bytes = archive.getvalue()
+    if len(archive_bytes) > MAX_EVIDENCE_BYTES:
+        raise HTTPException(status_code=413, detail="Evidence ZIP vượt quá giới hạn an toàn.")
     return Response(
-        content=archive.getvalue(),
+        content=archive_bytes,
         media_type="application/zip",
         headers={
             "Content-Disposition": 'attachment; filename="btle_evidence_package.zip"'
@@ -998,8 +1292,27 @@ async def api_export_evidence() -> Response:
 
 @app.websocket("/ws/live")
 async def ws_live(websocket: WebSocket) -> None:
-    await websocket.accept()
     orch = _orch(websocket)
+    token = websocket.query_params.get("token")
+    origin = websocket.headers.get("origin")
+    host = websocket.headers.get("host", "127.0.0.1:8000")
+    host_name = host.split(":", 1)[0].strip("[]").lower()
+    allowed_origins = {
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+        "https://localhost:8000",
+        "https://127.0.0.1:8000",
+    }
+    if host_name not in {"localhost", "127.0.0.1", "::1"}:
+        await websocket.close(code=1008)
+        return
+    if not token or not secrets.compare_digest(token, orch.websocket_token):
+        await websocket.close(code=1008)
+        return
+    if not origin or origin not in allowed_origins:
+        await websocket.close(code=1008)
+        return
+    await websocket.accept()
     try:
         while True:
             await websocket.send_json(

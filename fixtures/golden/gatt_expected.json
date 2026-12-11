@@ -1,0 +1,21 @@
+{
+  "document_type": "gatt_audit",
+  "services": 1,
+  "characteristics": 2,
+  "readable_allowed": 1,
+  "read_protected": 1,
+  "writable": 1,
+  "notifiable": 1,
+  "finding_ids": ["REAL-GATT-WRITABLE-SURFACE"],
+  "severity_counts": {
+    "CRITICAL": 0,
+    "HIGH": 0,
+    "MEDIUM": 1,
+    "LOW": 0
+  },
+  "finding_confidence_counts": {
+    "HIGH": 0,
+    "MEDIUM": 1,
+    "LOW": 0
+  }
+}

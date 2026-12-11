@@ -21,12 +21,14 @@ from ble_core.security_intel import (
     compare_gatt_snapshots,
     compute_security_grade,
 )
+from ble_core.validation import validate_payload_size, validate_uuid
 from red_team.real_ble_auditor import (
     BluetoothUnavailableError,
     build_winrt_client_kwargs,
     decode_gatt_value,
     enumerate_and_audit_client,
     format_bleak_error,
+    get_link_security_context,
 )
 
 
@@ -247,6 +249,7 @@ class GattSessionManager:
 
     async def read_characteristic(self, char_uuid: str) -> dict[str, Any]:
         """Re-read a single characteristic on the live connected BLE device."""
+        char_uuid = validate_uuid(char_uuid)
         async with self._lock:
             client = self._require_connected_client()
             try:
@@ -284,6 +287,8 @@ class GattSessionManager:
         response: bool = True,
     ) -> dict[str, Any]:
         """Write explicit payload bytes to a characteristic on the active connected target."""
+        char_uuid = validate_uuid(char_uuid)
+        payload = validate_payload_size(payload)
         async with self._lock:
             client = self._require_connected_client()
             try:
@@ -291,7 +296,13 @@ class GattSessionManager:
                     client.write_gatt_char(char_uuid, payload, response=response),
                     timeout=4.0,
                 )
-                self.verified_unauth_writes.add(char_uuid.lower())
+                security_context = get_link_security_context(client)
+                verified_unauthenticated = (
+                    security_context["paired"] is False
+                    and security_context["encrypted"] is False
+                )
+                if verified_unauthenticated:
+                    self.verified_unauth_writes.add(char_uuid.lower())
                 if self.last_report:
                     self.last_report["security_grade"] = compute_security_grade(
                         self.last_report,
@@ -302,12 +313,18 @@ class GattSessionManager:
                     "address": self.address,
                     "uuid": char_uuid,
                     "label": resolve_uuid_label(char_uuid),
-                    "status": "ALLOWED_UNAUTHENTICATED_WRITE",
+                    "status": (
+                        "VERIFIED_UNAUTHENTICATED_WRITE"
+                        if verified_unauthenticated
+                        else "ALLOWED_WRITE_OBSERVED"
+                    ),
                     "payload_hex": payload.hex(),
                     "payload_len": len(payload),
                     "response_mode": "with-response" if response else "without-response",
                     "security_grade": self.last_report.get("security_grade") if self.last_report else None,
                     "timestamp": time.time(),
+                    "verification": "VERIFIED" if verified_unauthenticated else "OBSERVED",
+                    "security_context": security_context,
                 }
             except Exception as exc:
                 status = f"PROTECTED ({format_bleak_error(exc)})"
@@ -325,6 +342,7 @@ class GattSessionManager:
 
     async def subscribe_characteristic(self, char_uuid: str) -> dict[str, Any]:
         """Subscribe to real-time Notify/Indicate frames from a characteristic."""
+        char_uuid = validate_uuid(char_uuid)
         async with self._lock:
             client = self._require_connected_client()
             norm = char_uuid.lower()
@@ -366,6 +384,7 @@ class GattSessionManager:
 
     async def unsubscribe_characteristic(self, char_uuid: str) -> dict[str, Any]:
         """Stop listening for notifications on a characteristic."""
+        char_uuid = validate_uuid(char_uuid)
         async with self._lock:
             client = self._require_connected_client()
             norm = char_uuid.lower()
@@ -440,6 +459,7 @@ class GattSessionManager:
         self, char_uuid: str, count: int = 15
     ) -> dict[str, Any]:
         """Send controlled consecutive GATT reads to measure device latency and rate-limit posture."""
+        char_uuid = validate_uuid(char_uuid)
         async with self._lock:
             client = self._require_connected_client()
             total = max(5, min(int(count), 25))

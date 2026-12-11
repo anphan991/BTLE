@@ -7,11 +7,13 @@ import math
 import struct
 from typing import Any
 
+from ble_core.validation import MAX_HEX_INSPECT_BYTES, validate_hex_input
+
 
 def inspect_hex_payload(hex_input: str) -> dict[str, Any]:
     """Decode any raw hex string into ASCII, bitfields, signed/unsigned ints, floats, and timestamps."""
     cleaned = (
-        hex_input.strip()
+        validate_hex_input(hex_input)
         .lower()
         .replace("0x", "")
         .replace(" ", "")
@@ -25,7 +27,9 @@ def inspect_hex_payload(hex_input: str) -> dict[str, Any]:
     try:
         raw = bytes.fromhex(cleaned)
     except ValueError as exc:
-        raise ValueError(f"Chuỗi Hex không hợp lệ: '{hex_input}'") from exc
+        raise ValueError("Chuỗi Hex không hợp lệ.") from exc
+    if len(raw) > MAX_HEX_INSPECT_BYTES:
+        raise ValueError(f"Chuỗi Hex vượt quá giới hạn {MAX_HEX_INSPECT_BYTES} bytes.")
 
     ascii_view = "".join(chr(b) if 32 <= b <= 126 else "." for b in raw)
     spaced_hex = " ".join(f"{b:02X}" for b in raw)

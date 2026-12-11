@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BTLE Security Auditor - Quét, GATT và Giám sát BLE</title>
-  <link rel="stylesheet" href="/static/style.css?v=6" />
+  <link rel="stylesheet" href="/static/style.css?v=7" />
 </head>
 <body>
   <header class="topbar">
@@ -219,15 +219,111 @@
         </div>
       </div>
 
-      <div class="action-bar">
-        <button id="btn-record-toggle" class="btn btn-sm btn-secondary">Record Session (.jsonl)</button>
-        <select id="replay-session-select" class="input-sm" style="min-width:200px;"></select>
-        <button id="btn-replay-session" class="btn btn-sm btn-primary">Replay Session (Forensics)</button>
-        <span id="recording-pill" class="pill pill-muted">Chưa ghi phiên</span>
+      <div class="capture-toolbar">
+        <div class="toolbar-label">
+          <span class="eyebrow">PACKET CAPTURE</span>
+          <span>Host-layer Advertisement</span>
+        </div>
+        <div class="action-bar">
+          <button id="btn-record-toggle" class="btn btn-sm btn-secondary">Packet Capture (.jsonl)</button>
+          <label class="field-stack field-stack-inline">
+            <span>Replay file</span>
+            <select id="replay-session-select" class="input-sm"></select>
+          </label>
+          <button id="btn-download-capture" class="btn btn-sm btn-secondary">Download Capture</button>
+          <button id="btn-replay-session" class="btn btn-sm btn-primary">Replay Session</button>
+        </div>
+        <div class="capture-status-row">
+          <span id="recording-pill" class="pill pill-muted">Active: chưa ghi</span>
+          <span id="capture-selection-pill" class="pill pill-neutral">Replay: chưa chọn file</span>
+          <span id="capture-integrity-pill" class="pill pill-neutral">Integrity: -</span>
+        </div>
       </div>
 
       <div id="wids-banner" class="status-banner" role="status" aria-live="polite">
         Giám sát thụ động các Advertisement BLE do adapter cung cấp; phát hiện chỉ báo HID/OTA, tracker, MAC xoay vòng và bất thường lưu lượng.
+      </div>
+
+      <details class="subpanel lab-simulator-panel">
+        <summary>
+          <span>
+            <strong>Packet Injection Lab Simulator</strong>
+            <small>Local synthetic data only</small>
+          </span>
+          <span class="pill pill-safe">Không phát RF</span>
+        </summary>
+        <div class="status-banner simulator-note">
+          Simulation only. Không truyền packet qua adapter và chỉ đưa dữ liệu giả lập vào WIDS local.
+        </div>
+        <div class="simulator-grid">
+          <label class="field-stack">
+            <span>Scenario</span>
+            <select id="sim-injection-scenario" class="input-sm" aria-label="Simulation scenario">
+              <option value="custom">Custom Advertisement</option>
+              <option value="flood">Advertisement Flood</option>
+              <option value="hid">HID Surface</option>
+              <option value="ota">OTA Exposure</option>
+              <option value="tracker">Tracker Persistence</option>
+            </select>
+          </label>
+          <label class="field-stack">
+            <span>Address</span>
+            <input id="sim-injection-address" class="input-text mono" value="F0:00:00:00:00:01" maxlength="128" aria-label="Simulation address" />
+          </label>
+          <label class="field-stack">
+            <span>Device name</span>
+            <input id="sim-injection-name" class="input-text" value="Lab Injection Beacon" maxlength="80" aria-label="Simulation name" />
+          </label>
+          <label class="field-stack">
+            <span>Packet count</span>
+            <input id="sim-injection-count" class="input-sm" type="number" min="1" max="100" value="1" aria-label="Simulation packet count" />
+          </label>
+          <label class="field-stack">
+            <span>Interval ms</span>
+            <input id="sim-injection-interval" class="input-sm" type="number" min="0" max="1000" value="100" aria-label="Simulation interval in milliseconds" />
+          </label>
+          <label class="field-stack">
+            <span>RSSI dBm</span>
+            <input id="sim-injection-rssi" class="input-sm" type="number" min="-100" max="0" value="-48" aria-label="Simulation RSSI" />
+          </label>
+          <label class="field-stack field-stack-wide">
+            <span>Payload Hex <small>optional, max 31 bytes</small></span>
+            <input id="sim-injection-payload" class="input-text mono" placeholder="01 02 03" maxlength="3072" aria-label="Simulation payload hex" />
+          </label>
+          <div class="simulator-action">
+            <button id="btn-simulate-injection" class="btn btn-sm btn-warning">Run Lab Simulation</button>
+            <span class="pill pill-safe">transmitted: false</span>
+          </div>
+        </div>
+        <div id="sim-injection-result" class="sim-result" aria-live="polite">
+          Chưa chạy mô phỏng. Kết quả sẽ xuất hiện ở đây.
+        </div>
+      </details>
+
+      <div class="subpanel">
+        <div class="panel-header compact-header">
+          <h3>Recent Packet Timeline</h3>
+          <div class="alert-tools">
+            <label class="field-stack field-stack-inline">
+              <span>Source</span>
+              <select id="wids-packet-source-filter" class="input-sm">
+                <option value="all">All Sources</option>
+                <option value="live">Live Adapter</option>
+                <option value="simulation">Lab Simulation</option>
+                <option value="replay">Replay Session</option>
+              </select>
+            </label>
+            <span id="wids-packet-visible-count" class="pill pill-neutral">0 packets</span>
+          </div>
+        </div>
+        <div class="quality-strip">
+          <span id="wids-quality-total" class="pill pill-muted">Packets: 0</span>
+          <span id="wids-quality-raw" class="pill pill-muted">Raw AD: -</span>
+          <span id="wids-quality-dropped" class="pill pill-muted">Dropped: 0</span>
+        </div>
+        <div id="wids-packet-list" class="packet-list empty-state">
+          Chưa có packet trong bộ nhớ WIDS.
+        </div>
       </div>
 
       <div class="kpi-row">
@@ -296,7 +392,22 @@
       </div>
 
       <div class="subpanel">
-        <h3>Safety Alerts - Anti-Tracking (Xử lý 1 chạm) <button class="explain-btn" data-topic="badble_hid">?</button></h3>
+        <div class="panel-header compact-header">
+          <h3>Safety Alerts - Anti-Tracking <button class="explain-btn" data-topic="badble_hid">?</button></h3>
+          <div class="alert-tools">
+            <label class="field-stack field-stack-inline">
+              <span>Severity</span>
+              <select id="wids-alert-filter" class="input-sm">
+                <option value="all">All</option>
+                <option value="CRITICAL">Critical</option>
+                <option value="HIGH">High</option>
+                <option value="MEDIUM">Medium</option>
+                <option value="LOW">Low</option>
+              </select>
+            </label>
+            <span id="wids-alert-visible-count" class="pill pill-neutral">0 alerts</span>
+          </div>
+        </div>
         <div id="wids-alerts-list" class="scroll-box empty-state">
           Chưa có cảnh báo bất thường nào.
         </div>
@@ -324,6 +435,18 @@
       </div>
     </section>
   </main>
+
+  <!-- MODAL: PACKET DETAIL INSPECTOR -->
+  <div id="modal-packet-detail" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="packet-detail-title">
+    <div class="modal-box">
+      <div class="panel-header">
+        <h2 id="packet-detail-title">Packet Detail Inspector</h2>
+        <button class="btn btn-sm btn-danger btn-close-modal">Đóng</button>
+      </div>
+      <div id="packet-detail-summary" class="status-banner" style="margin:10px 0;">Chọn một packet trong Timeline để xem chi tiết.</div>
+      <div id="packet-detail-box" class="scroll-box tall empty-state"></div>
+    </div>
+  </div>
 
   <!-- MODAL: HEX BIT-FIELD INSPECTOR -->
   <div id="modal-hex" class="modal-backdrop hidden">
@@ -386,6 +509,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>
