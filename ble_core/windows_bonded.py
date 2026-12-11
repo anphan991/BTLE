@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import re
+import sys
 from typing import Any
 
-import winrt.windows.devices.bluetooth as wdb
-import winrt.windows.devices.enumeration as wde
+try:
+    import winrt.windows.devices.bluetooth as wdb
+    import winrt.windows.devices.enumeration as wde
+
+    WINDOWS_WINRT_AVAILABLE = True
+except ImportError:
+    wdb = None  # type: ignore[assignment]
+    wde = None  # type: ignore[assignment]
+    WINDOWS_WINRT_AVAILABLE = False
 
 MAC_RE = re.compile(r"([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})")
 
@@ -37,6 +45,18 @@ async def audit_windows_bonded_devices(
     observed_air_devices: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Query Windows OS paired/bonded Bluetooth devices and cross-check against live air scan."""
+    if not WINDOWS_WINRT_AVAILABLE or sys.platform != "win32":
+        return {
+            "available": False,
+            "platform": sys.platform,
+            "count": 0,
+            "ble_count": 0,
+            "classic_count": 0,
+            "active_in_air_count": 0,
+            "devices": [],
+            "message": "Windows Bonded Devices chỉ hỗ trợ trên Windows có WinRT.",
+        }
+
     air_by_mac = {
         str(d.get("address", "")).upper(): d
         for d in (observed_air_devices or [])
@@ -86,6 +106,8 @@ async def audit_windows_bonded_devices(
             )
 
     return {
+        "available": True,
+        "platform": sys.platform,
         "count": len(bonded),
         "ble_count": sum(1 for d in bonded if d["protocol"] == "BLE"),
         "classic_count": sum(1 for d in bonded if d["protocol"] != "BLE"),

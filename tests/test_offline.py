@@ -15,6 +15,7 @@ from ble_core.exporters import format_enum_markdown, format_scan_markdown, forma
 from ble_core.hex_inspector import inspect_hex_payload
 from ble_core.injection_simulator import build_simulated_advertisement, normalize_simulation_payload
 from ble_core.packet_capture import GENESIS_HASH, verify_capture_packet
+from ble_core import windows_bonded
 from ble_core.schema import (
     SCHEMA_VERSION,
     normalize_gatt_payload,
@@ -388,6 +389,20 @@ class OfflineRegressionTests(unittest.TestCase):
                 next(item for item in monitor.get_snapshot()["alerts"] if item["alert_id"] == alert_id)["triage_status"],
                 "REVIEWED",
             )
+
+    def test_windows_bonded_fallback_is_import_safe(self) -> None:
+        original = windows_bonded.WINDOWS_WINRT_AVAILABLE
+        windows_bonded.WINDOWS_WINRT_AVAILABLE = False
+        coroutine = windows_bonded.audit_windows_bonded_devices([])
+        try:
+            coroutine.send(None)
+        except StopIteration as completed:
+            result = completed.value
+        finally:
+            coroutine.close()
+            windows_bonded.WINDOWS_WINRT_AVAILABLE = original
+        self.assertFalse(result["available"])
+        self.assertEqual(result["devices"], [])
 
 
 if __name__ == "__main__":

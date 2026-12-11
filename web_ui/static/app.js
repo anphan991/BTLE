@@ -189,13 +189,20 @@ function openHexModal(initialHex = "") {
 
 async function openBondedModal() {
   el("modal-bonded").classList.remove("hidden");
+  el("bonded-summary").className = "status-banner";
   el("bonded-summary").textContent = "Đang truy vấn danh sách thiết bị đã ghép đôi từ Windows WinRT...";
-  el("bonded-list-box").innerHTML = "";
+  const listBox = el("bonded-list-box");
+  listBox.innerHTML = "";
   try {
     const res = await fetch("/api/windows/bonded").then((r) => r.json());
+    if (res.available === false) {
+      el("bonded-summary").className = "status-banner warning-box";
+      el("bonded-summary").textContent = res.message || "Tính năng này chỉ hỗ trợ trên Windows có WinRT.";
+      listBox.textContent = "Không có dữ liệu Bonded Devices trên môi trường hiện tại.";
+      return;
+    }
     el("bonded-summary").textContent =
       `Tìm thấy ${res.count} thiết bị đã ghép đôi trên Windows (${res.ble_count} BLE, ${res.classic_count} Classic/Dual-Mode, ${res.active_in_air_count} đang phát sóng ngoài không khí).`;
-    const listBox = el("bonded-list-box");
     if (!res.devices || res.devices.length === 0) {
       listBox.className = "scroll-box tall empty-state";
       listBox.textContent = "Windows hiện chưa lưu thiết bị Bluetooth nào đã ghép đôi.";
