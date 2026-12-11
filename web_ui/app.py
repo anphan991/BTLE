@@ -18,7 +18,7 @@ from bleak.backends.device import BLEDevice
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ble_core.audit import AuditTrail
 from ble_core.exporters import format_enum_markdown, format_scan_markdown
@@ -235,10 +235,13 @@ class ReplayRequest(_RequestModel):
 class ImportJsonRequest(_RequestModel):
     payload: dict[str, Any]
 
-    @field_validator("payload")
+    @model_validator(mode="before")
     @classmethod
-    def validate_import(cls, value: dict[str, Any]) -> dict[str, Any]:
-        return validate_import_payload(value)
+    def validate_import_request(cls, value: Any) -> Any:
+        """Validate the raw JSON object before Pydantic accepts arbitrary values."""
+        if isinstance(value, dict) and "payload" in value:
+            validate_import_payload(value["payload"])
+        return value
 
 
 class RealBleOrchestrator:
