@@ -137,6 +137,7 @@ def format_enum_markdown(report: dict[str, Any]) -> str:
                     f"- **Mã phát hiện:** `{item.get('finding_id')}`",
                     f"- **UUID mục tiêu:** `{item.get('characteristic_uuid')}`",
                     f"- **Bằng chứng:** {item.get('evidence')}",
+                    f"- **Xác minh / Độ tin cậy:** `{item.get('verification', '-')}` / `{item.get('confidence', '-')}`",
                     f"- **Tác động:** {item.get('impact')}",
                     f"- **Khắc phục chung:** {item.get('remediation')}",
                 ]

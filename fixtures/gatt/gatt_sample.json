@@ -1,0 +1,66 @@
+{
+  "schema_version": "1.0",
+  "document_type": "gatt_audit",
+  "source": "fixture",
+  "generated_at": "2026-12-11T00:00:00Z",
+  "address": "C0:11:22:33:44:55",
+  "name": "Lab Sensor",
+  "mtu_size": 247,
+  "summary": {
+    "services": 1,
+    "characteristics": 2,
+    "readable_allowed": 1,
+    "read_protected": 1,
+    "writable": 1,
+    "notifiable": 1
+  },
+  "gatt_tree": [
+    {
+      "uuid": "0000180F-0000-1000-8000-00805F9B34FB",
+      "label": "Battery Service",
+      "handle": "0x20",
+      "characteristics": [
+        {
+          "uuid": "00002A19-0000-1000-8000-00805F9B34FB",
+          "label": "Battery Level",
+          "handle": "0x21",
+          "properties": ["read", "notify"],
+          "descriptors": [],
+          "read_status": "PROTECTED (INSUFFICIENT_AUTHENTICATION (0x05))",
+          "preview": ""
+        },
+        {
+          "uuid": "d0611e78-bbb4-4591-a5f8-487910ae4366",
+          "label": "Command",
+          "handle": "0x22",
+          "properties": ["write"],
+          "descriptors": [],
+          "read_status": "NOT_READABLE",
+          "preview": ""
+        }
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "REAL-GATT-WRITABLE-SURFACE",
+      "title": "Custom Writable Characteristic Present (Command)",
+      "severity": "MEDIUM",
+      "characteristic_uuid": "d0611e78-bbb4-4591-a5f8-487910ae4366",
+      "evidence": "Properties=write on service 'Battery Service'.",
+      "impact": "Writable endpoints must enforce authentication.",
+      "remediation": "Require encrypted and authenticated writes."
+    }
+  ],
+  "severity_counts": {
+    "CRITICAL": 0,
+    "HIGH": 0,
+    "MEDIUM": 1,
+    "LOW": 0
+  },
+  "security_grade": {
+    "score": 82,
+    "grade": "B",
+    "label_vi": "Tương đối an toàn"
+  }
+}

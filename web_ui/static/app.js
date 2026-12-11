@@ -6,6 +6,7 @@ let selectedScanAddress = null;
 let currentGattReport = null;
 let currentGattSession = {};
 let currentWidsSnapshot = null;
+let pendingWrite = null;
 
 const el = (id) => document.getElementById(id);
 
@@ -24,10 +25,30 @@ function setBanner(id, msg, isError = false) {
   box.className = isError ? "status-banner error" : "status-banner";
 }
 
+function setWorkflowStep(message) {
+  const step = el("workflow-step");
+  if (step) step.textContent = message;
+}
+
+function setBusy(button, busy, busyLabel = "Đang xử lý...") {
+  if (!button) return;
+  if (busy) {
+    button.dataset.idleLabel = button.textContent;
+    button.textContent = busyLabel;
+    button.disabled = true;
+    button.classList.add("is-loading");
+  } else {
+    button.textContent = button.dataset.idleLabel || button.textContent;
+    button.disabled = false;
+    button.classList.remove("is-loading");
+  }
+}
+
 function switchTab(tabKey) {
   ["scanner", "gatt", "wids"].forEach((key) => {
     el(`tab-${key}`).classList.toggle("hidden", key !== tabKey);
     el(`nav-${key}`).classList.toggle("active", key === tabKey);
+    el(`nav-${key}`).setAttribute("aria-selected", key === tabKey ? "true" : "false");
   });
 }
 
@@ -50,12 +71,46 @@ async function apiPost(url, body = {}) {
 
 function closeAllModals() {
   document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
+  pendingWrite = null;
+}
+
+function openWriteConfirm(spec) {
+  pendingWrite = spec;
+  el("write-confirm-target").textContent =
+    `${spec.label || "Characteristic"} (${spec.uuid}) - ${spec.encoding.toUpperCase()} - ${spec.data}`;
+  el("chk-write-authorized").checked = false;
+  el("btn-write-confirm").disabled = true;
+  el("modal-write-confirm").classList.remove("hidden");
+}
+
+async function submitPendingWrite() {
+  if (!pendingWrite || !el("chk-write-authorized").checked) return;
+  const btn = el("btn-write-confirm");
+  setBusy(btn, true, "Đang gửi...");
+  try {
+    const res = await apiPost("/api/gatt/write", { ...pendingWrite, authorized: true });
+    const isWarn = res.status === "ALLOWED_UNAUTHENTICATED_WRITE";
+    setBanner(
+      "gatt-banner",
+      `Đã thử ghi ${res.label} (${res.payload_len}B = 0x${res.payload_hex}): ${res.status}`,
+      isWarn
+    );
+    if (res.security_grade && currentGattReport) {
+      currentGattReport.security_grade = res.security_grade;
+      renderGattReport(currentGattReport, currentGattSession);
+    }
+    closeAllModals();
+  } catch (err) {
+    setBanner("gatt-banner", err.message, true);
+  } finally {
+    setBusy(btn, false, "Gửi payload");
+  }
 }
 
 async function openExplainModal(topic) {
   try {
     const res = await fetch(`/api/explain/${encodeURIComponent(topic)}`).then((r) => r.json());
-    el("explain-title").textContent = res.title || "Giải thích Giao thức BTLE";
+    el("explain-title").textContent = res.title || "BTLE Protocol Explainer";
     el("explain-body").innerHTML = `
       <p><strong>Bản chất giao thức:</strong> ${esc(res.summary)}</p>
       <p style="margin-top:8px;color:#fcd34d;"><strong>Ý nghĩa An toàn mạng:</strong> ${esc(res.security_note)}</p>
@@ -95,15 +150,15 @@ async function runHexInspect(hexStr) {
     box.className = "scroll-box tall";
     box.innerHTML = `
       <div class="dissect-card">
-        <div><strong>Độ dài:</strong> ${esc(res.length)} bytes &bull; <strong>ASCII:</strong> <span class="mono">${esc(res.ascii)}</span></div>
+        <div><strong>Độ dài:</strong> ${esc(res.length)} bytes - <strong>ASCII:</strong> <span class="mono">${esc(res.ascii)}</span></div>
         <div class="mono" style="margin-top:4px;">Hex: ${esc(res.hex)}</div>
       </div>
       <div class="dissect-card">
-        <strong>Giải mã Kiểu Số &amp; Dấu thời gian (Little / Big Endian)</strong>
+        <strong>Numeric Decode - Timestamp (Little / Big Endian)</strong>
         <div class="kv-grid" style="margin-top:6px;">${scalars || "<div>Cần >= 2 bytes để giải mã Int16/32/Float32.</div>"}</div>
       </div>
       <div class="dissect-card">
-        <strong>Phân tích từng Byte &amp; Bit-Field (8-bit)</strong>
+        <strong>Byte - Bit-Field Inspector (8-bit)</strong>
         <table class="section-table">
           <thead><tr><th>Offset</th><th>Hex</th><th>Binary</th><th>UInt8</th><th>Int8</th><th>ASCII</th></tr></thead>
           <tbody>${byteRows}</tbody>
@@ -152,7 +207,7 @@ async function openBondedModal() {
                 <span class="sev ${riskCls}">${esc(d.risk_level)}</span>
               </span>
             </div>
-            <div class="mono" style="margin-top:4px;">MAC: ${esc(d.address)} &bull; Mức bảo vệ Windows: ${esc(d.protection_level)}</div>
+            <div class="mono" style="margin-top:4px;">MAC: ${esc(d.address)} - Windows Protection: ${esc(d.protection_level)}</div>
           </div>
         `;
       })
@@ -189,15 +244,38 @@ function updateHeaderStatus(payload) {
     const w = payload.wids;
     const wBadge = el("badge-wids");
     if (w.running) {
-      wBadge.textContent = `AIR WIDS: ĐANG CHẠY (${Number(w.adv_pps || 0).toFixed(1)} gói/s)`;
+      wBadge.textContent = `BLE ADV: ĐANG CHẠY (${Number(w.adv_pps || 0).toFixed(1)} gói/s)`;
       wBadge.className = "pill pill-amber";
     } else if (w.replay_mode) {
-      wBadge.textContent = "AIR WIDS: PHÁT LẠI PHIÊN";
+      wBadge.textContent = "BLE ADV: PHÁT LẠI";
       wBadge.className = "pill pill-neutral";
     } else {
-      wBadge.textContent = "AIR WIDS: TẮT";
+      wBadge.textContent = "BLE ADV: TẮT";
       wBadge.className = "pill pill-muted";
     }
+  }
+  const sourceLabels = {
+    empty: "TRỐNG",
+    live: "LIVE",
+    import: "IMPORT",
+    demo: "DEMO",
+  };
+  if (payload.session_source && el("badge-source")) {
+    el("badge-source").textContent = `NGUỒN: ${sourceLabels[payload.session_source] || payload.session_source.toUpperCase()}`;
+    setWorkflowStep(
+      payload.session_source === "empty"
+        ? "Bước 1 - Chọn nguồn dữ liệu và mục tiêu"
+        : payload.gatt_session?.connected || payload.inspected?.address
+        ? "Bước 3 - Đọc finding và xuất báo cáo"
+        : "Bước 2 - Chọn thiết bị để kiểm tra"
+    );
+  }
+  if (payload.session && el("badge-session")) {
+    const sessionId = String(payload.session.session_id || "");
+    el("badge-session").textContent = sessionId
+      ? `SESSION: ${sessionId.slice(0, 8)}`
+      : "SESSION: -";
+    el("badge-session").title = payload.session.audit_log_file || "";
   }
 }
 
@@ -305,7 +383,7 @@ function renderScannedList() {
       const privLevel = d.privacy?.level || "LOW";
       const privCls =
         privLevel === "HIGH" ? "sev-HIGH" : privLevel === "MEDIUM" ? "sev-MEDIUM" : "sev-LOW";
-      const btnText = isConnectable === false ? "Không GATT" : "Inspect GATT";
+      const btnText = isConnectable === false ? "Beacon Only" : "Inspect GATT";
       const btnDisabled = isConnectable === false ? "disabled" : "";
 
       return `
@@ -319,7 +397,7 @@ function renderScannedList() {
               ${trackerPill}
             </div>
             <div class="mono" style="margin-top:3px;">
-              ${esc(d.address)} &bull; ${esc(addrType)} &bull; RSSI ${esc(d.rssi)} dBm (~${esc(d.proximity?.estimated_distance_m)}m)
+              ${esc(d.address)} - ${esc(addrType)} - RSSI ${esc(d.rssi)} dBm (~${esc(d.proximity?.estimated_distance_m)}m)
             </div>
             <div class="tag-row">
               <span class="pill pill-neutral">${esc(ecoCat)}</span>
@@ -370,7 +448,7 @@ function selectDissectDevice(address) {
   const isConnectable = dev.raw_adv?.is_connectable;
   el("btn-dissect-inspect").disabled = isConnectable === false;
   el("btn-dissect-inspect").textContent =
-    isConnectable === false ? "Chỉ phát Beacon (Không GATT)" : "Kết nối & Audit GATT";
+    isConnectable === false ? "Beacon Only (No GATT)" : "GATT Audit";
   el("btn-dissect-whitelist").disabled = false;
   el("btn-dissect-inspect").onclick = () => inspectDevice(dev.address);
   el("btn-dissect-whitelist").onclick = () => addWhitelistEntry(dev.address, dev.name, dev.vendor);
@@ -404,11 +482,11 @@ function selectDissectDevice(address) {
           Phơi nhiễm Riêng tư: ${esc(dev.privacy?.score)}/100 (${esc(dev.privacy?.level)})
         </span>
       </div>
-      <div class="mono" style="margin-top:4px;">MAC: ${esc(dev.address)} &bull; Hãng: ${esc(dev.vendor)} (${esc((dev.company_ids || []).join(", ") || "Không rõ")})</div>
+      <div class="mono" style="margin-top:4px;">MAC: ${esc(dev.address)} - Vendor: ${esc(dev.vendor)} (${esc((dev.company_ids || []).join(", ") || "Không rõ")})</div>
     </div>
 
     <div class="dissect-card">
-      <strong>1. Phân tích Địa chỉ MAC &amp; Cơ chế Xoay vòng <button class="explain-btn" data-topic="${esc(addrTopic)}">?</button></strong>
+      <strong>1. MAC Address - RPA Rotation <button class="explain-btn" data-topic="${esc(addrTopic)}">?</button></strong>
       <div class="kv-grid" style="margin-top:6px;">
         <div><strong>Loại địa chỉ:</strong> ${esc(dev.address_info?.address_type)}</div>
         <div><strong>2 bit MSB:</strong> ${esc(dev.address_info?.msb_hint)}</div>
@@ -419,7 +497,7 @@ function selectDissectDevice(address) {
     </div>
 
     <div class="dissect-card">
-      <strong>2. Tín hiệu, TX Power &amp; Ước lượng Khoảng cách <button class="explain-btn" data-topic="tx_power">?</button></strong>
+      <strong>2. RSSI - TX Power - Distance Estimate <button class="explain-btn" data-topic="tx_power">?</button></strong>
       <div class="kv-grid" style="margin-top:6px;">
         <div><strong>RSSI:</strong> ${esc(dev.rssi)} dBm</div>
         <div><strong>TX Power:</strong> ${dev.tx_power !== null && dev.tx_power !== undefined ? esc(dev.tx_power) + " dBm" : "Không công bố"}</div>
@@ -429,7 +507,7 @@ function selectDissectDevice(address) {
     </div>
 
     <div class="dissect-card">
-      <strong>3. Cờ GAP Flags &amp; Chữ ký Hệ sinh thái <button class="explain-btn" data-topic="flags">?</button></strong>
+      <strong>3. GAP Flags - Ecosystem Signature <button class="explain-btn" data-topic="flags">?</button></strong>
       <div style="margin-top:6px;"><strong>Flags (${esc(dev.raw_adv?.flags_hex || "N/A")}):</strong> ${flagsList.length ? esc(flagsList.join(" | ")) : "Không đính kèm"}</div>
       <div style="margin-top:5px;"><strong>Phân loại thiết bị:</strong> ${esc(dev.ecosystem?.category)}</div>
       <div style="margin-top:5px;"><strong>Khung giao thức giải mã:</strong> ${frames.length ? esc(frames.join("; ")) : "Không có"}</div>
@@ -479,10 +557,11 @@ function renderGattReport(report, sessionState) {
   const findings = currentGattReport.findings || [];
   const summary = currentGattReport.summary || {};
   const grade = currentGattReport.security_grade || {};
+  if (currentGattReport.address) setWorkflowStep("Bước 3 - Đọc finding và xuất báo cáo");
 
   el("gatt-target-label").textContent = currentGattReport.address
     ? `${currentGattReport.name} (${currentGattReport.address})`
-    : "Chưa chọn mục tiêu";
+    : "No target selected";
   el("btn-save-snapshot").disabled = !currentGattReport.address;
 
   const gradeEl = el("gatt-kpi-grade");
@@ -625,7 +704,7 @@ function renderGattTreeFiltered() {
                     <span class="mono">[${esc(ch.handle)}]</span>
                     <span class="pill ${statusCls}">${esc(ch.read_status)}</span>${explainStatus}
                   </div>
-                  <div class="mono" style="margin-top:2px;">${esc(ch.uuid)} &bull; Quyền: ${esc(props.join(", "))}</div>
+                  <div class="mono" style="margin-top:2px;">${esc(ch.uuid)} - Properties: ${esc(props.join(", "))}</div>
                   ${
                     ch.preview
                       ? `<div class="mono" style="margin-top:3px;color:#fcd34d;">Giá trị: "${esc(ch.preview)}" | hex=${hexHtml}${esc(intsText)}</div>`
@@ -636,7 +715,7 @@ function renderGattTreeFiltered() {
                 </div>
                 <div class="action-bar">
                   ${canRead ? `<button class="btn btn-xs btn-secondary btn-char-read" data-uuid="${esc(ch.uuid)}">Đọc lại</button>` : ""}
-                  ${canRead ? `<button class="btn btn-xs btn-secondary btn-char-ratelimit" data-uuid="${esc(ch.uuid)}" title="Gửi 15 lệnh đọc liên tiếp đo tốc độ & Rate-Limit">Rate-Limit (15x)</button>` : ""}
+                  ${canRead ? `<button class="btn btn-xs btn-secondary btn-char-ratelimit" data-uuid="${esc(ch.uuid)}" title="Gửi 15 lệnh đọc liên tiếp để đo Rate-Limit">Rate-Limit (15x)</button>` : ""}
                   ${
                     canNotify
                       ? `<button class="btn btn-xs ${isSubbed ? "btn-danger" : "btn-primary"} btn-char-notify" data-uuid="${esc(ch.uuid)}" data-sub="${isSubbed ? "1" : "0"}">${isSubbed ? "Hủy Notify" : "Notify"}</button>`
@@ -687,32 +766,23 @@ function renderGattTreeFiltered() {
   });
 
   box.querySelectorAll(".btn-char-write").forEach((btn) => {
-    btn.onclick = async () => {
+    btn.onclick = () => {
       const uuid = btn.getAttribute("data-uuid");
       const withResp = btn.getAttribute("data-resp") === "1";
       const row = btn.closest(".char-row");
       const data = row.querySelector(".write-val-input").value;
       const encoding = row.querySelector(".write-enc-select").value;
-      try {
-        const res = await apiPost("/api/gatt/write", {
+      if (!data.trim()) {
+        setBanner("gatt-banner", "Nhập payload trước khi thử ghi.", true);
+        return;
+      }
+      openWriteConfirm({
           uuid,
           data,
           encoding,
           response: withResp,
+          label: row.querySelector("strong")?.textContent || "Characteristic",
         });
-        const isWarn = res.status === "ALLOWED_UNAUTHENTICATED_WRITE";
-        setBanner(
-          "gatt-banner",
-          `Thử Ghi ${res.label} (${res.payload_len}B = 0x${res.payload_hex}): ${res.status}`,
-          isWarn
-        );
-        if (res.security_grade && currentGattReport) {
-          currentGattReport.security_grade = res.security_grade;
-          renderGattReport(currentGattReport, currentGattSession);
-        }
-      } catch (err) {
-        setBanner("gatt-banner", err.message, true);
-      }
     };
   });
 
@@ -750,10 +820,14 @@ function renderGattFindings(findings) {
       <div class="finding-card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
           <strong>[${esc(f.finding_id)}] ${esc(f.title)}</strong>
-          <span class="sev sev-${esc(f.severity)}">${esc(f.severity)}</span>
+          <span>
+            <span class="sev sev-${esc(f.severity)}">${esc(f.severity)}</span>
+            <span class="confidence confidence-${esc(f.confidence || "MEDIUM")}">Tin cậy ${esc(f.confidence || "MEDIUM")}</span>
+          </span>
         </div>
         <div class="mono" style="margin:3px 0;">${esc(f.characteristic_uuid)}</div>
         <div>${esc(f.evidence)}</div>
+        <div class="meta-line">Xác minh: ${esc(f.verification || "-")} - Loại bằng chứng: ${esc(f.evidence_type || "-")}</div>
         ${
           vr
             ? `<div style="margin-top:4px;color:#86efac;"><strong>Gợi ý vá (${esc(vr.platform)}):</strong> ${esc(vr.advice_vi)}<br><span class="mono">${esc(vr.snippet)}</span></div>`
@@ -790,7 +864,7 @@ function renderDiffResult(diff) {
   box.className = "scroll-box short";
   box.innerHTML = `
     <div class="finding-card">
-      <strong>Trước (${esc(diff.before_grade?.grade)}:${esc(diff.before_grade?.score)}) &rarr; Sau (${esc(diff.after_grade?.grade)}:${esc(diff.after_grade?.score)}) | Biến thiên: ${esc(deltaSign)} điểm</strong>
+      <strong>Before (${esc(diff.before_grade?.grade)}:${esc(diff.before_grade?.score)}) → After (${esc(diff.after_grade?.grade)}:${esc(diff.after_grade?.score)}) - Delta: ${esc(deltaSign)} điểm</strong>
       <div class="mono" style="margin-top:3px;">Hardened=${esc(diff.summary_counts?.hardened)} | Weakened=${esc(diff.summary_counts?.weakened)} | Unchanged=${esc(diff.summary_counts?.unchanged)}</div>
     </div>
     ${rows
@@ -800,7 +874,7 @@ function renderDiffResult(diff) {
         <div class="char-row">
           <div>
             <strong>${esc(c.label)}</strong> <span class="pill pill-neutral">${esc(c.change_type)}</span>
-            <div class="mono">${esc(c.before_status)} &rarr; ${esc(c.after_status)}</div>
+            <div class="mono">${esc(c.before_status)} → ${esc(c.after_status)}</div>
           </div>
         </div>`
       )
@@ -809,6 +883,7 @@ function renderDiffResult(diff) {
 }
 
 function renderNotifyStream(session) {
+  renderGattEvents(session);
   const subs = session?.subscriptions || [];
   const events = session?.notify_events || [];
   el("sub-count").textContent = subs.length;
@@ -835,6 +910,42 @@ function renderNotifyStream(session) {
           <div class="mono" style="margin-top:3px;color:#7dd3fc;">
             Giá trị: "${esc(ev.preview)}" | Hex: <span class="hex-link" data-hex="${esc(ev.hex)}">${esc(ev.hex)}</span>
           </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function renderGattEvents(session) {
+  const events = session?.gatt_events || [];
+  const countEl = el("gatt-event-count");
+  const box = el("gatt-event-box");
+  if (!box) return;
+  if (countEl) countEl.textContent = events.length;
+  if (events.length === 0) {
+    box.className = "scroll-box short empty-state";
+    box.textContent = session?.connected
+      ? "Chưa có GATT event nào trong session hiện tại."
+      : "Kết nối GATT để bắt đầu ghi event. ";
+    return;
+  }
+
+  box.className = "scroll-box short";
+  box.innerHTML = events
+    .slice(0, 30)
+    .map((event) => {
+      const ts = event.timestamp ? new Date(event.timestamp * 1000).toLocaleTimeString() : "-";
+      const payload = event.payload_len !== null && event.payload_len !== undefined
+        ? ` - payload ${esc(event.payload_len)}B`
+        : "";
+      const hash = event.payload_sha256 ? ` - SHA-256 ${esc(String(event.payload_sha256).slice(0, 12))}...` : "";
+      return `
+        <div class="finding-card">
+          <div style="display:flex;justify-content:space-between;gap:6px;">
+            <strong>${esc(event.event_type || "event")}</strong>
+            <span class="pill pill-neutral">${esc(event.status || "OBSERVED")}</span>
+          </div>
+          <div class="mono" style="margin-top:3px;">${esc(ts)} - ${esc(event.address || "-")} - ${esc(event.uuid || "-")}${payload}${hash}</div>
         </div>
       `;
     })
@@ -874,8 +985,8 @@ function renderWidsSnapshot(snap) {
     const pill = el("wids-threshold-pill");
     if (pill) {
       pill.textContent = cal.calibrated
-        ? `Đã chuẩn hóa: Flood >= ${cal.flood_threshold}/3s (Nền ${cal.baseline_pps} pps)`
-        : `Ngưỡng Flood >= ${cal.flood_threshold}/3s`;
+        ? `Đã chuẩn hóa: Flood > ${cal.flood_threshold}/3s (Nền ${cal.baseline_pps} pps)`
+        : `Ngưỡng Flood > ${cal.flood_threshold}/3s`;
       pill.className = cal.calibrated ? "pill pill-safe" : "pill pill-neutral";
     }
   }
@@ -911,8 +1022,8 @@ function renderWidsSnapshot(snap) {
   if (devs.length === 0) {
     radarBox.className = "scroll-box empty-state";
     radarBox.textContent = snap.running
-      ? "Đang lắng nghe sóng 2.4 GHz (hoặc không khớp bộ lọc)..."
-      : 'Bấm "Bật Air WIDS" để theo dõi các thiết bị BLE quanh phòng.';
+      ? "Đang lắng nghe Advertisement BLE (hoặc không khớp bộ lọc)..."
+      : 'Bấm "Start BLE Monitor" để theo dõi thiết bị phát Advertisement quanh phòng.';
   } else {
     radarBox.className = "scroll-box";
     radarBox.innerHTML = devs
@@ -934,8 +1045,8 @@ function renderWidsSnapshot(snap) {
                 <strong>${esc(d.name)}</strong> ${wlBadge}${hidBadge}${otaBadge}
                 <span class="pill pill-muted">${esc(d.vendor)}</span>
               </div>
-              <div class="mono">${esc(d.address)} &bull; ${esc(d.address_type)} &bull; RSSI ${esc(d.rssi)} dBm (${esc(d.proximity_zone)}) &bull; ${esc(d.adv_count)} gói</div>
-              <div class="mono" style="color:#9ca3af;">Hiện diện: ${esc(d.dwell_seconds)}s (${esc(d.sessions_count)} lần)${intervalText ? ` &bull; ${esc(intervalText)}` : ""}</div>
+              <div class="mono">${esc(d.address)} - ${esc(d.address_type)} - RSSI ${esc(d.rssi)} dBm (${esc(d.proximity_zone)}) - ${esc(d.adv_count)} gói</div>
+              <div class="mono" style="color:#9ca3af;">Dwell Time: ${esc(d.dwell_seconds)}s (${esc(d.sessions_count)} lần)${intervalText ? ` - ${esc(intervalText)}` : ""}</div>
             </div>
             <div class="action-bar">
               <button class="btn btn-xs btn-secondary btn-watch-mac" data-addr="${esc(d.address)}">Theo dõi RSSI</button>
@@ -959,7 +1070,7 @@ function renderWidsSnapshot(snap) {
     });
   }
 
-  // Alerts with 1-click +WL & Watch RSSI buttons!
+  // Alerts with quick Whitelist and RSSI Watch actions.
   const alertsBox = el("wids-alerts-list");
   const alerts = snap.alerts || [];
   if (alerts.length === 0) {
@@ -1022,7 +1133,7 @@ function renderWidsSnapshot(snap) {
         return `
         <div class="finding-card">
           <div>
-            <strong>${esc(g.vendor)}</strong> &bull; ${esc(g.mac_count)} MAC liên kết
+            <strong>${esc(g.vendor)}</strong> - ${esc(g.mac_count)} linked MACs
             <span class="pill ${badgeCls}">${esc(g.correlation_label)}</span>
           </div>
           <div class="mono" style="margin-top:3px;">MACs: ${esc(g.macs.join(", "))}</div>
@@ -1050,7 +1161,7 @@ function renderWidsSnapshot(snap) {
           <div class="char-row">
             <div>
               <strong>${esc(ev.name)}</strong> <span class="pill pill-neutral">${esc(evLabel)}</span>
-              <div class="mono">${esc(ev.address)} (${esc(ev.vendor)}) &bull; ${esc(ev.rssi)} dBm</div>
+              <div class="mono">${esc(ev.address)} (${esc(ev.vendor)}) - ${esc(ev.rssi)} dBm</div>
             </div>
             <span class="mono">${esc(ts)}</span>
           </div>`;
@@ -1074,7 +1185,7 @@ function renderWidsSnapshot(snap) {
         <div class="char-row">
           <div>
             <strong>${esc(entry.label)}</strong>
-            <div class="mono">${esc(entry.address)}${entry.expected_vendor ? ` &bull; Hãng: ${esc(entry.expected_vendor)}` : ""}</div>
+            <div class="mono">${esc(entry.address)}${entry.expected_vendor ? ` - Vendor: ${esc(entry.expected_vendor)}` : ""}</div>
           </div>
           <button class="btn btn-xs btn-danger btn-wl-rm" data-addr="${esc(entry.address)}">Xóa</button>
         </div>
@@ -1103,6 +1214,7 @@ function renderReplaySessionsDropdown(sessions) {
 
 async function inspectDevice(address) {
   switchTab("gatt");
+  setWorkflowStep("Bước 2 - Đang kết nối và lập cây GATT");
   let elapsed = 0;
   setBanner("gatt-banner", `Đang kết nối tới ${address} và liệt kê GATT (0s)...`);
   const timer = setInterval(() => {
@@ -1201,8 +1313,35 @@ async function init() {
   el("btn-open-hex").onclick = () => openHexModal("");
   el("btn-run-hex").onclick = () => runHexInspect(el("hex-input-box").value);
   el("btn-windows-bonded").onclick = openBondedModal;
+  el("chk-write-authorized").onchange = (evt) => {
+    el("btn-write-confirm").disabled = !evt.target.checked;
+  };
+  el("btn-write-confirm").onclick = submitPendingWrite;
+  el("btn-write-cancel").onclick = closeAllModals;
 
   el("btn-import-json").onclick = () => el("file-import-json").click();
+  el("btn-load-demo").onclick = async () => {
+    const btn = el("btn-load-demo");
+    setBusy(btn, true, "Đang nạp...");
+    setBanner("scan-banner", "Đang nạp Demo MVP: scan, GATT finding và WIDS giả lập...");
+    try {
+      const res = await apiPost("/api/demo/load");
+      const st = res.status;
+      scannedDevices = st.devices || [];
+      renderScannedList();
+      if (scannedDevices.length > 0) selectDissectDevice(scannedDevices[0].address);
+      if (st.inspected && st.inspected.address) {
+        renderGattReport(st.inspected, st.gatt_session);
+      }
+      renderWidsSnapshot(st.wids);
+      updateHeaderStatus(st);
+      setBanner("scan-banner", "Đã nạp Demo MVP. Dữ liệu là fixture/synthetic, không phải thiết bị thật.");
+    } catch (err) {
+      setBanner("scan-banner", `Lỗi nạp Demo: ${err.message}`, true);
+    } finally {
+      setBusy(btn, false, "Nạp Demo MVP");
+    }
+  };
   el("file-import-json").onchange = async (evt) => {
     const file = evt.target.files?.[0];
     if (!file) return;
@@ -1216,6 +1355,7 @@ async function init() {
       if (st.inspected && st.inspected.address) {
         renderGattReport(st.inspected, st.gatt_session);
       }
+      updateHeaderStatus(st);
       setBanner("scan-banner", `Đã nạp JSON CLI (${res.imported.join(", ")}).`);
     } catch (err) {
       setBanner("scan-banner", `Lỗi nạp JSON: ${err.message}`, true);
@@ -1226,10 +1366,11 @@ async function init() {
 
   el("btn-scan").onclick = async () => {
     const btn = el("btn-scan");
-    btn.disabled = true;
+    setBusy(btn, true, "Đang quét...");
     const duration = Number(el("scan-duration").value || 5);
     const scanningMode = el("scan-mode").value || "active";
-    setBanner("scan-banner", `Đang quét gói quảng bá BLE 2.4 GHz (${duration}s)...`);
+    setWorkflowStep("Bước 1 - Đang quét Advertisement BLE");
+    setBanner("scan-banner", `Đang quét Advertisement BLE (${duration}s)...`);
     try {
       const res = await apiPost("/api/scan", { duration, scanning_mode: scanningMode });
       scannedDevices = res.devices || [];
@@ -1245,7 +1386,7 @@ async function init() {
     } catch (err) {
       setBanner("scan-banner", err.message, true);
     } finally {
-      btn.disabled = false;
+      setBusy(btn, false, "Quét Advertisement BLE");
     }
   };
 
@@ -1309,7 +1450,7 @@ async function init() {
     try {
       const snap = await apiPost("/api/wids/start");
       renderWidsSnapshot(snap);
-      setBanner("wids-banner", "Air WIDS đang lắng nghe sóng 2.4 GHz theo thời gian thực.");
+      setBanner("wids-banner", "Đang giám sát Advertisement BLE theo thời gian thực.");
     } catch (err) {
       setBanner("wids-banner", err.message, true);
     }
@@ -1318,20 +1459,20 @@ async function init() {
   el("btn-wids-stop").onclick = async () => {
     const snap = await apiPost("/api/wids/stop");
     renderWidsSnapshot(snap);
-    setBanner("wids-banner", "Đã tạm dừng Air WIDS.");
+      setBanner("wids-banner", "Đã tạm dừng giám sát Advertisement BLE.");
   };
 
   el("btn-wids-reset").onclick = async () => {
     const snap = await apiPost("/api/wids/reset");
     widsAdvHistory.fill(0);
     renderWidsSnapshot(snap);
-    setBanner("wids-banner", "Đã xóa bộ đếm và danh sách cảnh báo Air WIDS.");
+      setBanner("wids-banner", "Đã xóa bộ đếm và danh sách cảnh báo BLE.");
   };
 
   el("btn-wids-calibrate").onclick = async () => {
     const btn = el("btn-wids-calibrate");
     btn.disabled = true;
-    setBanner("wids-banner", "Đang đo lưu lượng nền 2.4 GHz của phòng trong 8 giây...");
+    setBanner("wids-banner", "Đang đo lưu lượng Advertisement BLE nền trong 8 giây...");
     try {
       const res = await apiPost("/api/wids/calibrate", { duration: 8.0 });
       renderWidsSnapshot(res.wids);

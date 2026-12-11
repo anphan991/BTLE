@@ -25,6 +25,7 @@ from ble_core.security_intel import (
     compute_security_grade,
     get_vendor_remediation,
 )
+from ble_core.schema import normalize_findings, summarize_confidence, summarize_findings
 
 SENSITIVE_KEYWORDS = (
     "pin",
@@ -513,7 +514,9 @@ async def enumerate_and_audit_client(
             }
         )
 
-    severity_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
+    findings = normalize_findings(findings)
+    severity_counts = summarize_findings(findings)
+    confidence_counts = summarize_confidence(findings)
     remediation_target = vendor_hint or device_name
     for item in findings:
         sev = item["severity"]
@@ -532,6 +535,7 @@ async def enumerate_and_audit_client(
         "read_samples": read_samples,
         "findings": findings,
         "severity_counts": severity_counts,
+        "finding_confidence_counts": confidence_counts,
     }
     report["security_grade"] = compute_security_grade(report)
     return report

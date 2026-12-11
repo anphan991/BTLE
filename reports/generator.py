@@ -1,4 +1,4 @@
-"""Standalone HTML & JSON security assessment report generator using Jinja2."""
+"""Standalone HTML and JSON security assessment report generator using Jinja2."""
 
 from __future__ import annotations
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import hashlib
 import time
 from typing import Any
 
@@ -45,15 +46,42 @@ class GattSessionManager:
         self.verified_unauth_writes: set[str] = set()
         self._last_adv_info: dict[str, Any] | None = None
         self.notify_events: deque[dict[str, Any]] = deque(maxlen=max_events)
+        self.gatt_events: deque[dict[str, Any]] = deque(maxlen=max_events)
+
+    def _record_event(
+        self,
+        event_type: str,
+        *,
+        status: str = "OBSERVED",
+        char_uuid: str | None = None,
+        payload: bytes | None = None,
+        details: dict[str, Any] | None = None,
+    ) -> None:
+        """Record host-level GATT activity without storing raw payload bytes."""
+        event: dict[str, Any] = {
+            "timestamp": time.time(),
+            "event_type": event_type,
+            "status": status,
+            "address": self.address or None,
+            "uuid": char_uuid,
+            "label": resolve_uuid_label(char_uuid) if char_uuid else None,
+            "payload_len": len(payload) if payload is not None else None,
+            "payload_sha256": hashlib.sha256(payload).hexdigest() if payload is not None else None,
+            "details": details or {},
+        }
+        self.gatt_events.appendleft(event)
 
     def _on_disconnect(self, _client: BleakClient) -> None:
         self.connected = False
         self.subscriptions.clear()
+        self._record_event("disconnect", status="CALLBACK")
 
     async def disconnect(self) -> dict[str, Any]:
         """Unsubscribe all notifications and disconnect the active BleakClient cleanly."""
         async with self._lock:
+            target = self.address or None
             await self._disconnect_unlocked()
+            self._record_event("disconnect", status="REQUESTED", details={"target": target})
             return self.get_state()
 
     async def _disconnect_unlocked(self) -> None:
@@ -90,6 +118,11 @@ class GattSessionManager:
             raw_adv = adv_info.get("raw_adv") or {}
             if raw_adv.get("is_connectable") is False:
                 adv_type = raw_adv.get("adv_type", "NON_CONNECTABLE")
+                self._record_event(
+                    "connect_blocked",
+                    status="NON_CONNECTABLE",
+                    details={"target": address, "adv_type": adv_type},
+                )
                 raise RuntimeError(
                     f"Thiết bị {address} đang phát gói {adv_type} (Beacon/FindMy/Nearby — chỉ phát quảng bá, "
                     "KHÔNG mở cổng GATT để kết nối). Hãy chọn bộ lọc 'Connectable (GATT Ready)' hoặc mở app "
@@ -100,8 +133,15 @@ class GattSessionManager:
             await self._disconnect_unlocked()
             self.last_error = None
             self.notify_events.clear()
+            self.gatt_events.clear()
             self.verified_unauth_writes.clear()
             self._last_adv_info = adv_info
+            self.address = address
+            self._record_event(
+                "connect_attempt",
+                status="STARTED",
+                details={"read_chars": read_chars, "keep_connected": keep_connected},
+            )
 
             target: BLEDevice | str = ble_device if ble_device is not None else address
             winrt_opts = build_winrt_client_kwargs(adv_info)
@@ -118,6 +158,11 @@ class GattSessionManager:
                 self.address = address
                 self.name = client.name or (adv_info.get("name") if adv_info else None) or address
                 self.mtu_size = getattr(client, "mtu_size", None)
+                self._record_event(
+                    "connect",
+                    status="CONNECTED",
+                    details={"name": self.name, "mtu_size": self.mtu_size},
+                )
 
                 vendor_hint = str((adv_info or {}).get("vendor") or "")
                 report = await enumerate_and_audit_client(
@@ -131,23 +176,38 @@ class GattSessionManager:
                     report["security_grade"] = compute_security_grade(report)
                 report["connected"] = self.connected and keep_connected
                 self.last_report = report
+                self._record_event(
+                    "gatt_discovery",
+                    status="COMPLETED",
+                    details={
+                        "services": report.get("summary", {}).get("services", 0),
+                        "characteristics": report.get("summary", {}).get("characteristics", 0),
+                        "findings": len(report.get("findings", [])),
+                    },
+                )
 
                 if not keep_connected:
                     await self._disconnect_unlocked()
 
                 return report
             except BleakBluetoothNotAvailableError as exc:
+                self.last_error = "Bluetooth unavailable"
+                self._record_event("connect", status="BLUETOOTH_UNAVAILABLE", details={"error": str(exc)})
                 await self._disconnect_unlocked()
                 raise BluetoothUnavailableError(
                     "Bluetooth trên Windows đang tắt hoặc chưa sẵn sàng."
                 ) from exc
             except BleakDeviceNotFoundError as exc:
+                self.last_error = "Device not found"
+                self._record_event("connect", status="DEVICE_NOT_FOUND", details={"error": str(exc)})
                 await self._disconnect_unlocked()
                 raise RuntimeError(
                     f"Không kết nối được tới {address}. Nguyên nhân thường gặp: thiết bị đã đổi MAC ngẫu nhiên (RPA), "
                     "ngừng phát quảng bá kết nối, hoặc chỉ là beacon không hỗ trợ GATT."
                 ) from exc
             except (BleakError, TimeoutError) as exc:
+                self.last_error = format_bleak_error(exc)
+                self._record_event("connect", status="FAILED", details={"error": self.last_error})
                 await self._disconnect_unlocked()
                 err_str = format_bleak_error(exc)
                 if isinstance(exc, TimeoutError) or "timeout" in err_str.lower():
@@ -195,6 +255,13 @@ class GattSessionManager:
                 )
                 decoded = decode_gatt_value(bytes(raw), char_uuid)
                 self._update_cached_char(char_uuid, read_status="ALLOWED", decoded=decoded)
+                self._record_event(
+                    "read",
+                    status="ALLOWED",
+                    char_uuid=char_uuid,
+                    payload=bytes(raw),
+                    details={"decoded_length": decoded["length"]},
+                )
                 return {
                     "address": self.address,
                     "uuid": char_uuid,
@@ -206,6 +273,7 @@ class GattSessionManager:
             except Exception as exc:
                 status = f"PROTECTED ({format_bleak_error(exc)})"
                 self._update_cached_char(char_uuid, read_status=status)
+                self._record_event("read", status=status, char_uuid=char_uuid, details={"error": str(exc)})
                 raise RuntimeError(f"Không đọc được {char_uuid}: {status}") from exc
 
     async def write_characteristic(
@@ -229,6 +297,7 @@ class GattSessionManager:
                         self.last_report,
                         verified_unauth_writes=self.verified_unauth_writes,
                     )
+                self._record_event("write", status="ALLOWED", char_uuid=char_uuid, payload=payload, details={"response": response})
                 return {
                     "address": self.address,
                     "uuid": char_uuid,
@@ -242,6 +311,7 @@ class GattSessionManager:
                 }
             except Exception as exc:
                 status = f"PROTECTED ({format_bleak_error(exc)})"
+                self._record_event("write", status=status, char_uuid=char_uuid, payload=payload, details={"response": response, "error": str(exc)})
                 return {
                     "address": self.address,
                     "uuid": char_uuid,
@@ -266,6 +336,7 @@ class GattSessionManager:
             def on_notify(_sender: Any, data: bytearray) -> None:
                 raw = bytes(data)
                 decoded = decode_gatt_value(raw, char_uuid)
+                self._record_event("notify", status="RECEIVED", char_uuid=char_uuid, payload=raw)
                 self.notify_events.appendleft(
                     {
                         "timestamp": time.time(),
@@ -285,8 +356,10 @@ class GattSessionManager:
                     client.start_notify(char_uuid, on_notify), timeout=4.0
                 )
                 self.subscriptions[norm] = label
+                self._record_event("subscribe", status="ENABLED", char_uuid=char_uuid)
                 return self.get_state()
             except Exception as exc:
+                self._record_event("subscribe", status="FAILED", char_uuid=char_uuid, details={"error": str(exc)})
                 raise RuntimeError(
                     f"Không bật Notify trên {char_uuid}: {format_bleak_error(exc)}"
                 ) from exc
@@ -301,6 +374,7 @@ class GattSessionManager:
             except Exception:
                 pass
             self.subscriptions.pop(norm, None)
+            self._record_event("unsubscribe", status="DISABLED", char_uuid=char_uuid)
             return self.get_state()
 
     def clear_notifications(self) -> dict[str, Any]:
@@ -347,6 +421,11 @@ class GattSessionManager:
                 compare_gatt_snapshots(before_report, after_report)
                 if before_report
                 else None
+            )
+            self._record_event(
+                "pairing",
+                status="SUCCESS" if pairing_ok else "FAILED",
+                details={"pairing_status": pairing_status},
             )
             return {
                 "pairing_ok": pairing_ok,
@@ -400,7 +479,7 @@ class GattSessionManager:
             else:
                 posture = "NO_RATE_LIMIT_OBSERVED (Chấp nhận 100% lệnh đọc liên tiếp)"
 
-            return {
+            result = {
                 "address": self.address,
                 "uuid": char_uuid,
                 "label": resolve_uuid_label(char_uuid),
@@ -414,6 +493,18 @@ class GattSessionManager:
                 "posture": posture,
                 "errors": list(dict.fromkeys(errors))[:5],
             }
+            self._record_event(
+                "rate_limit_probe",
+                status=posture.split(" ", 1)[0],
+                char_uuid=char_uuid,
+                details={
+                    "attempts": result["attempts"],
+                    "succeeded": succeeded,
+                    "failed": failed,
+                    "dropped": dropped,
+                },
+            )
+            return result
 
     def get_state(self) -> dict[str, Any]:
         is_conn = bool(self._client and self._client.is_connected)
@@ -428,5 +519,6 @@ class GattSessionManager:
                 {"uuid": u, "label": lbl} for u, lbl in self.subscriptions.items()
             ],
             "notify_events": list(self.notify_events)[:50],
+            "gatt_events": list(self.gatt_events)[:100],
             "last_error": self.last_error,
         }

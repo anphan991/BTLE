@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0",
+  "document_type": "ble_scan",
+  "source": "fixture",
+  "generated_at": "2026-12-11T00:00:00Z",
+  "count": 2,
+  "devices": [
+    {
+      "address": "C0:11:22:33:44:55",
+      "name": "Lab Sensor",
+      "rssi": -52,
+      "vendor": "Espressif Systems",
+      "service_uuids": ["0000180F-0000-1000-8000-00805F9B34FB"],
+      "address_info": {
+        "address_type": "Static/Public",
+        "rotates": false
+      },
+      "raw_adv": {
+        "is_connectable": true,
+        "flags_hex": "0x06",
+        "flags_decoded": ["LE General Discoverable", "BR/EDR Not Supported"]
+      },
+      "ecosystem": {
+        "category": "Generic BLE",
+        "frames": ["Battery Service"],
+        "risk_tags": []
+      },
+      "privacy": {
+        "score": 20,
+        "level": "LOW",
+        "reasons": []
+      }
+    },
+    {
+      "address": "52:00:00:00:00:02",
+      "name": "Demo Beacon",
+      "rssi": -74,
+      "vendor": "Unknown",
+      "service_uuids": [],
+      "address_info": {
+        "address_type": "Resolvable Private (RPA)",
+        "rotates": true
+      },
+      "raw_adv": {
+        "is_connectable": false,
+        "flags_hex": "0x02",
+        "flags_decoded": ["LE General Discoverable"]
+      },
+      "ecosystem": {
+        "category": "Generic BLE",
+        "frames": [],
+        "risk_tags": []
+      },
+      "privacy": {
+        "score": 40,
+        "level": "MEDIUM",
+        "reasons": ["Uses Resolvable Private Address"]
+      }
+    }
+  ]
+}

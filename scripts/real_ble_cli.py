@@ -20,6 +20,7 @@ from ble_core.exporters import (  # noqa: E402
     format_scan_table,
     save_text_output,
 )
+from ble_core.schema import with_document_metadata  # noqa: E402
 from blue_team_wids.real_air_wids import RealAirWidsMonitor  # noqa: E402
 from red_team.real_ble_auditor import (  # noqa: E402
     BluetoothUnavailableError,
@@ -76,7 +77,11 @@ async def cmd_scan(
         table_text = "\n".join(extra_lines)
 
     _emit_formatted(
-        {"count": len(devices), "devices": devices},
+        with_document_metadata(
+            {"count": len(devices), "devices": devices},
+            document_type="ble_scan",
+            source="live",
+        ),
         fmt=fmt,
         table_text=table_text,
         markdown_text=format_scan_markdown(devices),
@@ -91,7 +96,11 @@ async def cmd_enum(
     output_path: str | None,
     export_html: bool,
 ) -> None:
-    report = await inspect_and_audit_real_device(address, read_chars=read_chars)
+    report = with_document_metadata(
+        await inspect_and_audit_real_device(address, read_chars=read_chars),
+        document_type="gatt_audit",
+        source="live",
+    )
     _emit_formatted(
         report,
         fmt=fmt,
@@ -139,7 +148,7 @@ async def cmd_read(
         f"- **Raw Hex ({decoded['length']} bytes):** `{decoded['hex']}`\n"
     )
     _emit_formatted(
-        res,
+        with_document_metadata(res, document_type="gatt_read", source="live"),
         fmt=fmt,
         table_text=table_text,
         markdown_text=md_text,
@@ -178,7 +187,7 @@ async def cmd_write(
         f"- **Auth Result:** `{res['status']}`\n"
     )
     _emit_formatted(
-        res,
+        with_document_metadata(res, document_type="gatt_write", source="live"),
         fmt=fmt,
         table_text=table_text,
         markdown_text=md_text,
@@ -225,13 +234,13 @@ def main() -> None:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_scan = sub.add_parser("scan", help="Scan & dissect nearby BLE advertisements")
+    p_scan = sub.add_parser("scan", help="Scan - dissect nearby BLE advertisements")
     p_scan.add_argument("--duration", type=float, default=4.0)
-    p_scan.add_argument("-v", "--verbose", action="store_true", help="Include raw flags & frames")
+    p_scan.add_argument("-v", "--verbose", action="store_true", help="Include raw flags - frames")
     p_scan.add_argument("--mode", choices=["active", "passive"], default="active")
     _add_format_args(p_scan)
 
-    p_enum = sub.add_parser("enum", help="Enumerate GATT Services & Characteristics")
+    p_enum = sub.add_parser("enum", help="Enumerate GATT Services - Characteristics")
     p_enum.add_argument("-m", "--mac", required=True, help="Target BLE MAC address")
     p_enum.add_argument("--no-read", action="store_true", help="Skip reading values")
     p_enum.add_argument("--export-html", action="store_true", help="Also save standalone HTML report")

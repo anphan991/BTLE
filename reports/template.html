@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Báo cáo Kiểm toán Bảo mật BTLE &amp; Giám sát Air WIDS</title>
+  <title>Báo cáo Kiểm toán Bảo mật BTLE - Giám sát Air WIDS</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -116,12 +116,12 @@
   <div class="container">
     <div class="header">
       <div>
-        <h1>Báo cáo Kiểm toán Bảo mật BTLE &amp; Giám sát Air WIDS</h1>
+        <h1>Báo cáo Kiểm toán Bảo mật BTLE - Giám sát Air WIDS</h1>
         <div class="meta">
           Mục tiêu: <strong>{{ target_name }}</strong> (<code>{{ target_address }}</code>)
-          &bull; Nguồn: <strong>{{ target_mode | upper }}</strong>
-          {% if mtu_size %}&bull; ATT MTU: <strong>{{ mtu_size }}</strong>{% endif %}
-          &bull; Tạo lúc: {{ generated_at }}
+          - Nguồn: <strong>{{ target_mode | upper }}</strong>
+          {% if mtu_size %}- ATT MTU: <strong>{{ mtu_size }}</strong>{% endif %}
+          - Tạo lúc: {{ generated_at }}
         </div>
       </div>
       <button class="btn-print" onclick="window.print()">In / Lưu PDF</button>
@@ -158,7 +158,7 @@
     <div class="card">
       {% if security_grade and security_grade.grade %}
       <p style="margin: 0 0 8px;">
-        <strong>Điểm An toàn Tổng hợp:</strong> {{ security_grade.score }}/100 — Hạng <strong>{{ security_grade.grade }}</strong> ({{ security_grade.label_vi }}).
+        <strong>Điểm An toàn Tổng hợp:</strong> {{ security_grade.score }}/100 - Hạng <strong>{{ security_grade.grade }}</strong> ({{ security_grade.label_vi }}).
       </p>
       {% endif %}
       <p style="margin: 0;">
@@ -172,7 +172,7 @@
     </div>
 
     {% if adv_dissection %}
-    <h2>Bóc tách Gói Quảng bá (Advertisement Dissection)</h2>
+    <h2>Advertisement Dissection</h2>
     <div class="card">
       <div class="kv-grid">
         <div><strong>Nhà sản xuất (Vendor):</strong> {{ adv_dissection.vendor }} ({{ adv_dissection.company_ids | join(", ") or "Không rõ" }})</div>
@@ -197,7 +197,7 @@
             <th>Characteristic</th>
             <th>Handle</th>
             <th>Properties</th>
-            <th>Trạng thái đọc &amp; Giá trị</th>
+            <th>Trạng thái đọc - Giá trị</th>
           </tr>
         </thead>
         <tbody>
@@ -222,7 +222,7 @@
       {% endif %}
     </div>
 
-    <h2>Chi tiết Phát hiện Bảo mật &amp; Gợi ý Vá lỗi theo Hãng</h2>
+    <h2>Security Findings - Vendor Remediation</h2>
     {% if findings %}
       {% for item in findings %}
       <div class="card">
@@ -232,6 +232,7 @@
         </div>
         <div class="meta" style="margin-bottom:8px;">Characteristic / Service: <code>{{ item.characteristic_uuid }}</code></div>
         <p style="margin: 4px 0;"><strong>Bằng chứng:</strong> {{ item.evidence }}</p>
+        <p style="margin: 4px 0;"><strong>Xác minh / Độ tin cậy:</strong> <code>{{ item.verification or "-" }}</code> / <code>{{ item.confidence or "-" }}</code></p>
         <p style="margin: 4px 0;"><strong>Tác động:</strong> {{ item.impact }}</p>
         <p style="margin: 4px 0;"><strong>Khuyến nghị chung:</strong> {{ item.remediation }}</p>
         {% if item.vendor_remediation %}
