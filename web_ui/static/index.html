@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>BTLE Security Auditor - Quét, GATT và Giám sát BLE</title>
-  <link rel="stylesheet" href="/static/style.css?v=7" />
+  <title>BTLE Security Auditor - Quét, GATT audit và giám sát BLE</title>
+  <link rel="stylesheet" href="/static/style.css?v=11" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand-block">
       <h1>BTLE Security Auditor</h1>
-      <p class="subtitle">Quét Advertisement - Kiểm toán GATT - Báo cáo và giám sát BLE trên Bluetooth tích hợp của laptop</p>
+      <p class="subtitle">Quét Advertisement, GATT audit, lập báo cáo và giám sát BLE trên Bluetooth tích hợp của laptop</p>
     </div>
     <div class="header-right">
       <div class="header-badges">
@@ -21,34 +21,34 @@
         <span id="badge-session" class="pill pill-muted">SESSION: -</span>
       </div>
       <div class="header-actions">
-        <button id="btn-open-hex" class="btn btn-sm btn-secondary">Hex Inspector</button>
-        <button id="btn-windows-bonded" class="btn btn-sm btn-secondary">Windows Bonded Devices</button>
+        <button id="btn-open-hex" class="btn btn-sm btn-secondary">Phân tích Hex</button>
+        <button id="btn-windows-bonded" class="btn btn-sm btn-secondary">Thiết bị đã ghép đôi</button>
         <a href="/api/report/export" class="btn btn-sm btn-primary" target="_blank">Báo cáo HTML</a>
         <a href="/api/export/markdown" class="btn btn-sm btn-secondary" target="_blank">Markdown</a>
         <a href="/api/export/json" class="btn btn-sm btn-secondary" target="_blank">JSON</a>
         <a href="/api/export/devices.csv" class="btn btn-sm btn-secondary" target="_blank">CSV</a>
-        <a href="/api/export/evidence" class="btn btn-sm btn-secondary" target="_blank">Evidence ZIP</a>
+        <a href="/api/export/evidence" class="btn btn-sm btn-secondary" target="_blank">Gói bằng chứng</a>
       </div>
     </div>
   </header>
 
   <nav class="main-nav">
-    <button id="nav-scanner" class="nav-tab active" aria-controls="tab-scanner" aria-selected="true">1. Scan - Dissector</button>
-    <button id="nav-gatt" class="nav-tab" aria-controls="tab-gatt" aria-selected="false">2. GATT Audit</button>
-    <button id="nav-wids" class="nav-tab" aria-controls="tab-wids" aria-selected="false">3. BLE ADV WIDS</button>
+    <button id="nav-scanner" class="nav-tab active" aria-controls="tab-scanner" aria-selected="true">1. Quét và phân tích</button>
+    <button id="nav-gatt" class="nav-tab" aria-controls="tab-gatt" aria-selected="false">2. GATT audit</button>
+    <button id="nav-wids" class="nav-tab" aria-controls="tab-wids" aria-selected="false">3. Giám sát BLE</button>
   </nav>
 
   <div class="workflow-bar">
     <span class="workflow-label">LUỒNG KIỂM TRA</span>
     <span id="workflow-step">Bước 1 - Chọn nguồn dữ liệu và mục tiêu</span>
-    <span class="workflow-hint">Demo không cần Bluetooth - Live chỉ dùng trong phạm vi được phép</span>
+    <span class="workflow-hint">Demo không cần Bluetooth - quét thiết bị thật chỉ dùng trong phạm vi được phép</span>
   </div>
 
   <!-- TAB 1: SCAN - DISSECTOR -->
   <main id="tab-scanner" class="split-grid">
     <section class="panel">
       <div class="panel-header">
-        <h2>Nearby BLE Devices (<span id="scan-count">0</span>)</h2>
+        <h2>Thiết bị BLE phát hiện được (<span id="scan-count">0</span>)</h2>
         <div class="action-bar">
           <select id="scan-duration" class="input-sm">
             <option value="3">Quét 3 giây</option>
@@ -60,25 +60,25 @@
             <option value="passive">Thụ động (Chỉ ADV)</option>
           </select>
           <button id="btn-scan" class="btn btn-primary">Quét Advertisement BLE</button>
-          <button id="btn-import-json" class="btn btn-secondary">Nạp JSON CLI</button>
-          <button id="btn-load-demo" class="btn btn-warning">Nạp Demo MVP</button>
+          <button id="btn-import-json" class="btn btn-secondary">Nạp JSON</button>
+          <button id="btn-load-demo" class="btn btn-warning">Nạp Demo</button>
           <input id="file-import-json" type="file" accept=".json" class="hidden" />
         </div>
       </div>
 
       <div id="scan-banner" class="status-banner" role="status" aria-live="polite">
-        Chọn “Nạp Demo MVP” để xem luồng mẫu không cần Bluetooth, hoặc quét Advertisement BLE thật từ adapter laptop.
+        Chọn “Nạp Demo” để xem luồng mẫu không cần Bluetooth, hoặc quét Advertisement BLE từ adapter laptop.
       </div>
 
       <div class="filter-row">
         <input id="scan-search" type="text" class="input-text" placeholder="Lọc theo tên, MAC, hãng sản xuất, UUID..." />
         <select id="scan-filter" class="input-sm">
           <option value="all">Tất cả thiết bị</option>
-          <option value="connectable_near">CONNECTABLE - Ở gần (≥ -68 dBm)</option>
-            <option value="connectable">CONNECTABLE (GATT Ready)</option>
-            <option value="named">Named Only</option>
-            <option value="tracker">Tracker (FindMy/Tile)</option>
-            <option value="high_privacy">High Privacy Exposure</option>
+          <option value="connectable_near">Kết nối được - ở gần (≥ -68 dBm)</option>
+            <option value="connectable">Kết nối được qua GATT</option>
+            <option value="named">Có tên thiết bị</option>
+            <option value="tracker">Thiết bị theo dõi</option>
+            <option value="high_privacy">Phơi nhiễm riêng tư cao</option>
         </select>
       </div>
 
@@ -89,10 +89,10 @@
 
     <section class="panel">
       <div class="panel-header">
-        <h2>Advertisement Dissector</h2>
+        <h2>Phân tích Advertisement</h2>
         <div id="dissect-actions" class="action-bar">
-          <button id="btn-dissect-inspect" class="btn btn-sm btn-warning" disabled>GATT Audit</button>
-          <button id="btn-dissect-whitelist" class="btn btn-sm btn-secondary" disabled>+ Whitelist</button>
+          <button id="btn-dissect-inspect" class="btn btn-sm btn-warning" disabled>GATT audit</button>
+          <button id="btn-dissect-whitelist" class="btn btn-sm btn-secondary" disabled>+ Thêm tin cậy</button>
         </div>
       </div>
 
@@ -106,27 +106,27 @@
   <main id="tab-gatt" class="split-grid hidden">
     <section class="panel">
       <div class="panel-header">
-        <h2>Interactive GATT (<span id="gatt-target-label">No target selected</span>)</h2>
+        <h2>Phiên GATT (<span id="gatt-target-label">Chưa chọn thiết bị</span>)</h2>
         <div class="action-bar">
           <label class="checkbox-inline">
-            <input type="checkbox" id="chk-read-chars" checked /> Read Values
+            <input type="checkbox" id="chk-read-chars" checked /> Đọc giá trị
           </label>
           <label class="checkbox-inline">
-            <input type="checkbox" id="chk-keep-conn" checked /> Keep Connection
+            <input type="checkbox" id="chk-keep-conn" checked /> Giữ kết nối
           </label>
-          <button id="btn-gatt-pair" class="btn btn-sm btn-primary" disabled>OS Pairing</button>
-          <button id="btn-save-snapshot" class="btn btn-sm btn-secondary" disabled>Save Snapshot</button>
-          <button id="btn-gatt-disconnect" class="btn btn-sm btn-danger" disabled>Disconnect</button>
+          <button id="btn-gatt-pair" class="btn btn-sm btn-primary" disabled>Ghép đôi hệ điều hành</button>
+          <button id="btn-save-snapshot" class="btn btn-sm btn-secondary" disabled>Lưu bản chụp</button>
+          <button id="btn-gatt-disconnect" class="btn btn-sm btn-danger" disabled>Ngắt kết nối</button>
         </div>
       </div>
 
       <div id="gatt-banner" class="status-banner" role="status" aria-live="polite">
-        Chọn thiết bị có nhãn "CONNECTABLE" ở Tab 1 và bấm "Inspect GATT" để xem services bên trong.
+        Chọn thiết bị kết nối được ở Tab 1 và bấm “GATT audit” để xem các service bên trong.
       </div>
 
       <div class="kpi-row kpi-5">
         <div class="kpi-card">
-          <span class="kpi-label">Xếp hạng <button class="explain-btn" data-topic="grade">?</button></span>
+          <span class="kpi-label">Xếp hạng <button class="explain-btn" data-topic="grade" aria-label="Mở giải thích" title="Mở giải thích">?</button></span>
           <strong id="gatt-kpi-grade" class="kpi-val">-</strong>
         </div>
         <div class="kpi-card">
@@ -134,7 +134,7 @@
           <strong id="gatt-kpi-svc" class="kpi-val cyan">0</strong>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Characteristics</span>
+          <span class="kpi-label">Đặc tính</span>
           <strong id="gatt-kpi-char" class="kpi-val">0</strong>
         </div>
         <div class="kpi-card">
@@ -142,7 +142,7 @@
           <strong id="gatt-kpi-reads" class="kpi-val amber">0</strong>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">ATT MTU <button class="explain-btn" data-topic="mtu">?</button></span>
+          <span class="kpi-label">ATT MTU <button class="explain-btn" data-topic="mtu" aria-label="Mở giải thích" title="Mở giải thích">?</button></span>
           <strong id="gatt-kpi-mtu" class="kpi-val">-</strong>
         </div>
       </div>
@@ -150,11 +150,11 @@
       <div class="filter-row">
         <input id="gatt-search" type="text" class="input-text" placeholder="Tìm Service / Characteristic theo UUID, tên hoặc thuộc tính..." />
         <select id="gatt-prop-filter" class="input-sm">
-          <option value="all">All Characteristics</option>
-          <option value="allowed">Readable (ALLOWED)</option>
-          <option value="writable">Writable (WRITE)</option>
+          <option value="all">Tất cả đặc tính</option>
+          <option value="allowed">Có thể đọc</option>
+          <option value="writable">Có thể ghi</option>
           <option value="notifiable">Notify / Indicate</option>
-          <option value="protected">Protected</option>
+          <option value="protected">Được bảo vệ</option>
         </select>
       </div>
 
@@ -165,19 +165,19 @@
 
     <section class="panel">
       <div class="panel-header">
-        <h2>Security Findings - Diff - Live Notify</h2>
-        <button id="btn-clear-notify" class="btn btn-sm btn-secondary">Clear Notify Stream</button>
+        <h2>Kết quả bảo mật và đối chiếu</h2>
+        <button id="btn-clear-notify" class="btn btn-sm btn-secondary">Xóa luồng Notify</button>
       </div>
 
       <div class="subpanel">
-        <h3>Security Findings - Vendor Remediation (<span id="findings-count">0</span>)</h3>
+        <h3>Phát hiện bảo mật và hướng khắc phục (<span id="findings-count">0</span>)</h3>
         <div id="gatt-findings-box" class="scroll-box empty-state">
           Chưa có kết quả kiểm toán.
         </div>
       </div>
 
       <div class="subpanel">
-        <h3>So sánh Trước / Sau Vá (GATT Snapshot Diff)</h3>
+        <h3>So sánh trước và sau khi vá GATT</h3>
         <div class="action-bar" style="margin-bottom:8px;">
           <select id="diff-before-select" class="input-sm" style="flex:1;"></select>
           <span>→</span>
@@ -185,21 +185,21 @@
           <button id="btn-run-diff" class="btn btn-sm btn-primary">So sánh Diff</button>
         </div>
         <div id="gatt-diff-box" class="scroll-box short empty-state">
-          Lưu 2 bản Snapshot (trước và sau khi sửa bảo mật) để xem bảng đối chứng thay đổi quyền truy cập.
+          Lưu 2 bản chụp (trước và sau khi sửa bảo mật) để xem bảng đối chiếu thay đổi quyền truy cập.
         </div>
       </div>
 
       <div class="subpanel">
-        <h3>Live Notify / Indicate Stream (<span id="sub-count">0</span> đang bật)</h3>
+        <h3>Luồng Notify / Indicate (<span id="sub-count">0</span> đang bật)</h3>
         <div id="gatt-notify-box" class="scroll-box short empty-state">
-          Bấm nút "Notify" ở cây GATT bên trái để xem dữ liệu thay đổi theo thời gian thực.
+          Bấm nút “Notify” ở cây GATT bên trái để theo dõi dữ liệu thay đổi liên tục.
         </div>
       </div>
 
       <div class="subpanel">
-        <h3>GATT Event Capture (<span id="gatt-event-count">0</span>)</h3>
+        <h3>Ghi sự kiện GATT (<span id="gatt-event-count">0</span>)</h3>
         <div id="gatt-event-box" class="scroll-box short empty-state">
-          Chưa có GATT event nào trong session hiện tại.
+          Chưa có sự kiện GATT nào trong phiên hiện tại.
         </div>
       </div>
     </section>
@@ -211,32 +211,32 @@
       <div class="panel-header">
         <h2>Giám sát Advertisement BLE (WIDS-Lite)</h2>
         <div class="action-bar">
-          <button id="btn-wids-start" class="btn btn-sm btn-success">Start BLE Monitor</button>
-          <button id="btn-wids-stop" class="btn btn-sm btn-danger">Stop</button>
-          <button id="btn-wids-calibrate" class="btn btn-sm btn-warning">Calibrate Baseline (8s)</button>
-          <button id="btn-wids-reset" class="btn btn-sm btn-secondary">Reset</button>
-          <span id="wids-threshold-pill" class="pill pill-neutral">Flood Threshold > 90/3s</span>
+          <button id="btn-wids-start" class="btn btn-sm btn-success">Bắt đầu giám sát</button>
+          <button id="btn-wids-stop" class="btn btn-sm btn-danger">Dừng</button>
+          <button id="btn-wids-calibrate" class="btn btn-sm btn-warning">Chuẩn hóa nền (8 giây)</button>
+          <button id="btn-wids-reset" class="btn btn-sm btn-secondary">Đặt lại</button>
+          <span id="wids-threshold-pill" class="pill pill-neutral">Ngưỡng Flood > 90/3 giây</span>
         </div>
       </div>
 
       <div class="capture-toolbar">
         <div class="toolbar-label">
-          <span class="eyebrow">PACKET CAPTURE</span>
-          <span>Host-layer Advertisement</span>
+          <span class="eyebrow">GHI GÓI</span>
+          <span>Advertisement từ lớp host</span>
         </div>
         <div class="action-bar">
-          <button id="btn-record-toggle" class="btn btn-sm btn-secondary">Packet Capture (.jsonl)</button>
+          <button id="btn-record-toggle" class="btn btn-sm btn-secondary">Bắt đầu ghi</button>
           <label class="field-stack field-stack-inline">
-            <span>Replay file</span>
+            <span>Phiên ghi</span>
             <select id="replay-session-select" class="input-sm"></select>
           </label>
-          <button id="btn-download-capture" class="btn btn-sm btn-secondary">Download Capture</button>
-          <button id="btn-replay-session" class="btn btn-sm btn-primary">Replay Session</button>
+          <button id="btn-download-capture" class="btn btn-sm btn-secondary">Tải phiên ghi</button>
+          <button id="btn-replay-session" class="btn btn-sm btn-primary">Phát lại phiên</button>
         </div>
         <div class="capture-status-row">
-          <span id="recording-pill" class="pill pill-muted">Active: chưa ghi</span>
-          <span id="capture-selection-pill" class="pill pill-neutral">Replay: chưa chọn file</span>
-          <span id="capture-integrity-pill" class="pill pill-neutral">Integrity: -</span>
+          <span id="recording-pill" class="pill pill-muted">Trạng thái: chưa ghi</span>
+          <span id="capture-selection-pill" class="pill pill-neutral">Phát lại: chưa chọn file</span>
+          <span id="capture-integrity-pill" class="pill pill-neutral">Toàn vẹn: -</span>
         </div>
       </div>
 
@@ -247,52 +247,52 @@
       <details class="subpanel lab-simulator-panel">
         <summary>
           <span>
-            <strong>Packet Injection Lab Simulator</strong>
-            <small>Local synthetic data only</small>
+            <strong>Mô phỏng Packet Injection</strong>
+            <small>Chỉ tạo dữ liệu giả lập trong máy</small>
           </span>
           <span class="pill pill-safe">Không phát RF</span>
         </summary>
         <div class="status-banner simulator-note">
-          Simulation only. Không truyền packet qua adapter và chỉ đưa dữ liệu giả lập vào WIDS local.
+          Chỉ mô phỏng. Không truyền gói qua adapter và chỉ đưa dữ liệu giả lập vào WIDS trong máy.
         </div>
         <div class="simulator-grid">
           <label class="field-stack">
-            <span>Scenario</span>
-            <select id="sim-injection-scenario" class="input-sm" aria-label="Simulation scenario">
-              <option value="custom">Custom Advertisement</option>
-              <option value="flood">Advertisement Flood</option>
-              <option value="hid">HID Surface</option>
-              <option value="ota">OTA Exposure</option>
-              <option value="tracker">Tracker Persistence</option>
+            <span>Kịch bản</span>
+            <select id="sim-injection-scenario" class="input-sm" aria-label="Kịch bản mô phỏng">
+              <option value="custom">Advertisement tùy chỉnh</option>
+              <option value="flood">Flood Advertisement</option>
+              <option value="hid">Bề mặt HID</option>
+              <option value="ota">Phơi nhiễm OTA</option>
+              <option value="tracker">Thiết bị theo dõi lặp lại</option>
             </select>
           </label>
           <label class="field-stack">
-            <span>Address</span>
-            <input id="sim-injection-address" class="input-text mono" value="F0:00:00:00:00:01" maxlength="128" aria-label="Simulation address" />
+            <span>Địa chỉ</span>
+            <input id="sim-injection-address" class="input-text mono" value="F0:00:00:00:00:01" maxlength="128" aria-label="Địa chỉ mô phỏng" />
           </label>
           <label class="field-stack">
-            <span>Device name</span>
-            <input id="sim-injection-name" class="input-text" value="Lab Injection Beacon" maxlength="80" aria-label="Simulation name" />
+            <span>Tên thiết bị</span>
+            <input id="sim-injection-name" class="input-text" value="Lab Injection Beacon" maxlength="80" aria-label="Tên thiết bị mô phỏng" />
           </label>
           <label class="field-stack">
-            <span>Packet count</span>
-            <input id="sim-injection-count" class="input-sm" type="number" min="1" max="100" value="1" aria-label="Simulation packet count" />
+            <span>Số gói</span>
+            <input id="sim-injection-count" class="input-sm" type="number" min="1" max="100" value="1" aria-label="Số gói mô phỏng" />
           </label>
           <label class="field-stack">
-            <span>Interval ms</span>
-            <input id="sim-injection-interval" class="input-sm" type="number" min="0" max="1000" value="100" aria-label="Simulation interval in milliseconds" />
+            <span>Khoảng cách (ms)</span>
+            <input id="sim-injection-interval" class="input-sm" type="number" min="0" max="1000" value="100" aria-label="Khoảng cách mô phỏng theo mili giây" />
           </label>
           <label class="field-stack">
             <span>RSSI dBm</span>
-            <input id="sim-injection-rssi" class="input-sm" type="number" min="-100" max="0" value="-48" aria-label="Simulation RSSI" />
+            <input id="sim-injection-rssi" class="input-sm" type="number" min="-100" max="0" value="-48" aria-label="RSSI mô phỏng" />
           </label>
           <label class="field-stack field-stack-wide">
-            <span>Payload Hex <small>optional, max 31 bytes</small></span>
-            <input id="sim-injection-payload" class="input-text mono" placeholder="01 02 03" maxlength="3072" aria-label="Simulation payload hex" />
+            <span>Payload Hex <small>không bắt buộc, tối đa 31 byte</small></span>
+            <input id="sim-injection-payload" class="input-text mono" placeholder="01 02 03" maxlength="3072" aria-label="Payload Hex mô phỏng" />
           </label>
           <div class="simulator-action">
-            <button id="btn-simulate-injection" class="btn btn-sm btn-warning">Run Lab Simulation</button>
-            <span class="pill pill-safe">transmitted: false</span>
+            <button id="btn-simulate-injection" class="btn btn-sm btn-warning">Chạy mô phỏng</button>
+            <span class="pill pill-safe">Không truyền RF</span>
           </div>
         </div>
         <div id="sim-injection-result" class="sim-result" aria-live="polite">
@@ -300,33 +300,33 @@
         </div>
       </details>
 
-      <div class="subpanel">
+      <div class="subpanel packet-timeline-panel">
         <div class="panel-header compact-header">
-          <h3>Recent Packet Timeline</h3>
+          <h3>Dòng sự kiện gói tin</h3>
           <div class="alert-tools">
             <label class="field-stack field-stack-inline">
-              <span>Source</span>
+              <span>Nguồn</span>
               <select id="wids-packet-source-filter" class="input-sm">
-                <option value="all">All Sources</option>
-                <option value="live">Live Adapter</option>
-                <option value="simulation">Lab Simulation</option>
-                <option value="replay">Replay Session</option>
+                <option value="all">Tất cả nguồn</option>
+                <option value="live">Adapter đang dùng</option>
+                <option value="simulation">Mô phỏng</option>
+                <option value="replay">Phát lại phiên</option>
               </select>
             </label>
-            <span id="wids-packet-visible-count" class="pill pill-neutral">0 packets</span>
+          <span id="wids-packet-visible-count" class="pill pill-neutral">0 gói</span>
           </div>
         </div>
         <div class="quality-strip">
-          <span id="wids-quality-total" class="pill pill-muted">Packets: 0</span>
+          <span id="wids-quality-total" class="pill pill-muted">Gói: 0</span>
           <span id="wids-quality-raw" class="pill pill-muted">Raw AD: -</span>
-          <span id="wids-quality-dropped" class="pill pill-muted">Dropped: 0</span>
+          <span id="wids-quality-dropped" class="pill pill-muted">Bỏ qua: 0</span>
         </div>
         <div id="wids-packet-list" class="packet-list empty-state">
-          Chưa có packet trong bộ nhớ WIDS.
+          Chưa có gói trong bộ nhớ WIDS.
         </div>
       </div>
 
-      <div class="kpi-row">
+      <div class="kpi-row wids-kpi-row">
         <div class="kpi-card">
           <span class="kpi-label">Lưu lượng ADV/s</span>
           <strong id="wids-kpi-pps" class="kpi-val amber">0.0</strong>
@@ -345,7 +345,7 @@
         </div>
       </div>
 
-      <div class="charts-pair">
+      <div class="charts-pair wids-charts">
         <div class="subpanel">
           <div class="chart-header">
             <h3>Lưu lượng Quảng bá (Gói/s)</h3>
@@ -362,50 +362,50 @@
         </div>
       </div>
 
-      <div class="subpanel">
+      <div class="subpanel radar-panel">
         <div class="panel-header" style="margin-bottom:8px;">
-          <h3>Live Device Radar (Interval - Jitter - Dwell Time)</h3>
+          <h3>Radar thiết bị (chu kỳ, jitter và thời gian hiện diện)</h3>
         </div>
         <div class="filter-row" style="margin-bottom:8px;">
           <input id="radar-search" type="text" class="input-text" placeholder="Tìm MAC, tên, hãng trên Radar..." />
           <select id="radar-filter" class="input-sm">
-            <option value="all">All Radar Devices</option>
-            <option value="tracker">Tracker Only</option>
+            <option value="all">Tất cả thiết bị</option>
+            <option value="tracker">Chỉ thiết bị theo dõi</option>
             <option value="near">Ở gần (≥ -65 dBm)</option>
-            <option value="named">Named</option>
-            <option value="whitelisted">Whitelisted</option>
-            <option value="risk">HID / OTA Risk</option>
+            <option value="named">Có tên</option>
+            <option value="whitelisted">Trong danh sách tin cậy</option>
+            <option value="risk">Rủi ro HID / OTA</option>
           </select>
         </div>
         <div id="wids-radar-list" class="scroll-box empty-state">
-          Bấm "Start BLE Monitor" để theo dõi các thiết bị phát Advertisement quanh phòng.
+          Bấm “Bắt đầu giám sát” để theo dõi các thiết bị phát Advertisement quanh khu vực.
         </div>
       </div>
     </section>
 
     <section class="panel">
       <div class="panel-header">
-        <h2>Anomaly Alerts - Whitelist - MAC Correlation</h2>
+        <h2>Cảnh báo bất thường, tin cậy và tương quan MAC</h2>
         <label class="checkbox-inline">
-          <input type="checkbox" id="chk-baseline-enforce" /> Bật tường lửa Whitelist Baseline
+          <input type="checkbox" id="chk-baseline-enforce" /> Áp dụng danh sách tin cậy
         </label>
       </div>
 
       <div class="subpanel">
         <div class="panel-header compact-header">
-          <h3>Safety Alerts - Anti-Tracking <button class="explain-btn" data-topic="badble_hid">?</button></h3>
+          <h3>Cảnh báo an toàn và chống theo dõi <button class="explain-btn" data-topic="badble_hid" aria-label="Mở giải thích" title="Mở giải thích">?</button></h3>
           <div class="alert-tools">
             <label class="field-stack field-stack-inline">
               <span>Severity</span>
               <select id="wids-alert-filter" class="input-sm">
-                <option value="all">All</option>
-                <option value="CRITICAL">Critical</option>
-                <option value="HIGH">High</option>
-                <option value="MEDIUM">Medium</option>
-                <option value="LOW">Low</option>
+                <option value="all">Tất cả</option>
+                <option value="CRITICAL">Nghiêm trọng</option>
+                <option value="HIGH">Cao</option>
+                <option value="MEDIUM">Trung bình</option>
+                <option value="LOW">Thấp</option>
               </select>
             </label>
-            <span id="wids-alert-visible-count" class="pill pill-neutral">0 alerts</span>
+            <span id="wids-alert-visible-count" class="pill pill-neutral">0 cảnh báo</span>
           </div>
         </div>
         <div id="wids-alerts-list" class="scroll-box empty-state">
@@ -414,23 +414,23 @@
       </div>
 
       <div class="subpanel">
-        <h3>Tương quan Xoay MAC Thông minh (<span id="privacy-group-count">0</span>) <button class="explain-btn" data-topic="smart_rpa_handover">?</button></h3>
+        <h3>Tương quan xoay MAC (<span id="privacy-group-count">0</span>) <button class="explain-btn" data-topic="smart_rpa_handover" aria-label="Mở giải thích" title="Mở giải thích">?</button></h3>
         <div id="wids-privacy-groups" class="scroll-box short empty-state">
           Chưa ghi nhận nhóm MAC xoay vòng chung dấu vân tay.
         </div>
       </div>
 
       <div class="subpanel">
-        <h3>Nhật ký Ra/Vào Khu vực (Presence Timeline)</h3>
+        <h3>Lịch sử xuất hiện trong vùng</h3>
         <div id="wids-presence-box" class="scroll-box short empty-state">
           Chưa ghi nhận sự kiện xuất hiện/quay lại.
         </div>
       </div>
 
       <div class="subpanel">
-        <h3>Danh sách Tin cậy (Whitelist Baseline - <span id="whitelist-count">0</span>)</h3>
+        <h3>Danh sách tin cậy (<span id="whitelist-count">0</span>)</h3>
         <div id="wids-whitelist-box" class="scroll-box short empty-state">
-          Chưa có MAC nào trong Whitelist.
+          Chưa có MAC nào trong danh sách tin cậy.
         </div>
       </div>
     </section>
@@ -440,10 +440,10 @@
   <div id="modal-packet-detail" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="packet-detail-title">
     <div class="modal-box">
       <div class="panel-header">
-        <h2 id="packet-detail-title">Packet Detail Inspector</h2>
+        <h2 id="packet-detail-title">Chi tiết gói tin</h2>
         <button class="btn btn-sm btn-danger btn-close-modal">Đóng</button>
       </div>
-      <div id="packet-detail-summary" class="status-banner" style="margin:10px 0;">Chọn một packet trong Timeline để xem chi tiết.</div>
+      <div id="packet-detail-summary" class="status-banner" style="margin:10px 0;">Chọn một gói trong dòng sự kiện để xem chi tiết.</div>
       <div id="packet-detail-box" class="scroll-box tall empty-state"></div>
     </div>
   </div>
@@ -452,7 +452,7 @@
   <div id="modal-hex" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="panel-header">
-        <h2>Hex Struct - Bit-Field Inspector</h2>
+        <h2>Phân tích Hex và Bit</h2>
         <button class="btn btn-sm btn-danger btn-close-modal">Đóng</button>
       </div>
       <div class="action-bar" style="margin:10px 0;">
@@ -469,7 +469,7 @@
   <div id="modal-explain" class="modal-backdrop hidden">
     <div class="modal-box small">
       <div class="panel-header">
-        <h2 id="explain-title">BTLE Protocol Explainer</h2>
+        <h2 id="explain-title">Giải thích thông số</h2>
         <button class="btn btn-sm btn-danger btn-close-modal">Đóng</button>
       </div>
       <div id="explain-body" style="margin-top:10px;font-size:13px;line-height:1.6;"></div>
@@ -480,7 +480,7 @@
   <div id="modal-bonded" class="modal-backdrop hidden">
     <div class="modal-box">
       <div class="panel-header">
-        <h2>Windows Bonded Devices Audit</h2>
+        <h2>Kiểm tra thiết bị đã ghép đôi trên Windows</h2>
         <button class="btn btn-sm btn-danger btn-close-modal">Đóng</button>
       </div>
       <div id="bonded-summary" class="status-banner" style="margin:10px 0;">Đang tải danh sách thiết bị đã ghép đôi từ Windows...</div>
@@ -492,7 +492,7 @@
   <div id="modal-write-confirm" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="write-confirm-title">
     <div class="modal-box small">
       <div class="panel-header">
-        <h2 id="write-confirm-title">GATT Write Confirmation</h2>
+        <h2 id="write-confirm-title">Xác nhận ghi GATT</h2>
         <button class="btn btn-sm btn-secondary btn-close-modal">Hủy</button>
       </div>
       <div class="warning-box">
@@ -500,7 +500,7 @@
       </div>
       <div id="write-confirm-target" class="mono" style="margin:10px 0;"></div>
       <label class="checkbox-inline safety-check">
-        <input type="checkbox" id="chk-write-authorized" /> Tôi xác nhận thiết bị thuộc scope kiểm tra và payload đã được review.
+        <input type="checkbox" id="chk-write-authorized" /> Tôi xác nhận thiết bị thuộc phạm vi kiểm tra và payload đã được xem xét.
       </label>
       <div class="action-bar modal-actions">
         <button id="btn-write-cancel" class="btn btn-secondary">Hủy</button>
@@ -509,6 +509,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=10"></script>
 </body>
 </html>

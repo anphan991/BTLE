@@ -59,18 +59,21 @@ def run() -> int:
         assert "btn-load-demo" in html and "modal-write-confirm" in html and "badge-session" in html
         assert "gatt-event-box" in html
         assert "Giám sát Advertisement BLE (WIDS-Lite)" in html
-        assert "Packet Capture (.jsonl)" in html
+        assert "Bắt đầu ghi" in html
         assert "btn-download-capture" in html
         assert "btn-simulate-injection" in html
         assert "wids-packet-list" in html and "modal-packet-detail" in html
         assert "&" not in html and "·" not in html and "—" not in html
         assert "/api/hex/inspect" in js
         assert "/api/wids/injection/simulate" in js
-        assert "/api/wids/alerts/" in js and "Packet evidence" in js
+        assert "/api/wids/alerts/" in js and "Xem bằng chứng gói" in js
+        assert "formatErrorDetail" in js and "label: _displayLabel" in js
         assert "/api/demo/load" in js and "btn-write-confirm" in js
         assert "/api/gatt/scope/authorize" in js and "scope_token" in js
         assert "/api/export/evidence" in html
         assert "&bull;" not in js and "&rarr;" not in js and "·" not in js and "—" not in js
+        assert "Nạp Demo MVP" not in html and "Nạp Demo MVP" not in js
+        assert "thời gian thực" not in html and "thời gian thực" not in js
         assert "&" not in report_template and "·" not in report_template and "—" not in report_template
         assert ".modal-backdrop" in css
         assert ".workflow-bar" in css and ".btn.is-loading" in css

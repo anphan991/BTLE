@@ -1,4 +1,4 @@
-"""Security grading (A-F), GATT snapshot diffing, vendor remediation, and Vietnamese protocol explainer."""
+"""Security grading, GATT snapshot diffing, vendor remediation, and Vietnamese protocol explainer."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ SNAPSHOTS_DIR = Path(__file__).resolve().parent.parent / "data" / "snapshots"
 
 EXPLAINER_TOPICS: dict[str, dict[str, str]] = {
     "rpa": {
-        "title": "Resolvable Private Address (RPA — 2 bit MSB = 01)",
+        "title": "Resolvable Private Address (RPA - 2 bit MSB = 01)",
         "summary": (
             "Địa chỉ MAC ngẫu nhiên có thể phân giải lại bằng khóa IRK (Identity Resolving Key). "
             "Thiết bị iOS/Android/Windows thường tự động đổi địa chỉ RPA mỗi ~15 phút để tránh bị theo dõi vị trí cố định."
@@ -22,7 +22,7 @@ EXPLAINER_TOPICS: dict[str, dict[str, str]] = {
         ),
     },
     "nrpa": {
-        "title": "Non-Resolvable Private Address (NRPA — 2 bit MSB = 00)",
+        "title": "Non-Resolvable Private Address (NRPA - 2 bit MSB = 00)",
         "summary": (
             "Địa chỉ ngẫu nhiên tạm thời dùng cho các gói quảng bá không kết nối (Beacon/Nearby Share). "
             "Không thể dùng địa chỉ này để kết nối GATT hoặc phân giải ngược danh tính gốc."
@@ -51,7 +51,7 @@ EXPLAINER_TOPICS: dict[str, dict[str, str]] = {
         "security_note": "Nếu thiết bị hỗ trợ cả BR/EDR thì bề mặt tấn công mở rộng sang cả Bluetooth Classic.",
     },
     "tx_power": {
-        "title": "TX Power & Path Loss",
+        "title": "TX Power và Path Loss",
         "summary": (
             "TX Power là công suất phát tham chiếu của thiết bị. Lấy (TX Power - RSSI) ra độ suy hao đường truyền (Path Loss dB), "
             "từ đó ước lượng khoảng cách vật lý."
@@ -64,10 +64,10 @@ EXPLAINER_TOPICS: dict[str, dict[str, str]] = {
             "Kích thước gói tin lớn nhất tầng ATT mà Central và Peripheral đàm phán sau khi kết nối (mặc định tối thiểu 23 bytes, "
             "thiết bị hiện đại thường thương lượng tới 247–527 bytes)."
         ),
-        "security_note": "MTU lớn cho phép gửi payload dài chỉ trong 1 gói Write — firmware IoT phải kiểm tra chặt chẽ giới hạn độ dài để tránh tràn bộ đệm.",
+        "security_note": "MTU lớn cho phép gửi payload dài chỉ trong một gói Write; firmware IoT phải kiểm tra chặt chẽ giới hạn độ dài để tránh tràn bộ đệm.",
     },
     "att_0x05": {
-        "title": "PROTECTED — ATT Error 0x05 (INSUFFICIENT_AUTHENTICATION)",
+        "title": "Được bảo vệ - ATT Error 0x05 (INSUFFICIENT_AUTHENTICATION)",
         "summary": (
             "Mã lỗi chuẩn của giao thức ATT do thiết bị trả về khi bạn gửi lệnh Read hoặc Write mà liên kết chưa được ghép đôi/xác thực."
         ),
@@ -76,14 +76,14 @@ EXPLAINER_TOPICS: dict[str, dict[str, str]] = {
         ),
     },
     "cccd_0x2902": {
-        "title": "CCCD (Client Characteristic Configuration Descriptor — 0x2902)",
+        "title": "CCCD (Client Characteristic Configuration Descriptor - 0x2902)",
         "summary": (
             "Descriptor 2-byte điều khiển việc bật/tắt thông báo tự động (Bit 0 = Notify, Bit 1 = Indicate) từ thiết bị gửi về máy khách."
         ),
-        "security_note": "Khi bật Notify/Indicate, mọi thay đổi dữ liệu trên Characteristic được đẩy về theo thời gian thực qua WebSocket.",
+        "security_note": "Khi bật Notify hoặc Indicate, mọi thay đổi dữ liệu trên Characteristic được đẩy về liên tục qua WebSocket.",
     },
     "grade": {
-        "title": "Hệ thống Chấm điểm Bảo mật (Grade A–F)",
+        "title": "Hệ thống Chấm điểm Bảo mật (Grade A-F)",
         "summary": (
             "Chấm từ 100 điểm trừ dần theo mức độ nghiêm trọng: đọc cleartext nhạy cảm (-28), cổng OTA/DFU mở (-22), "
             "ghi không xác thực (-18), dịch vụ HID (-12), lộ metadata phần cứng (-6), dùng MAC tĩnh (-8)."
@@ -91,7 +91,7 @@ EXPLAINER_TOPICS: dict[str, dict[str, str]] = {
         "security_note": "A (>=90): Rất tốt | B (75-89): Khá | C (60-74): Trung bình | D (40-59): Yếu | F (<40): Nguy hiểm.",
     },
     "badble_hid": {
-        "title": "Watchdog BadBLE (HID over GATT 0x1812) & Open OTA",
+        "title": "Watchdog BadBLE (HID over GATT 0x1812) và Open OTA",
         "summary": (
             "Cảnh báo ngay ở tầng quảng bá khi xuất hiện bàn phím/chuột BLE lạ ở khoảng cách rất gần (< 2m) "
             "hoặc thiết bị IoT đang mở cổng cập nhật Firmware OTA/DFU."
@@ -108,7 +108,7 @@ EXPLAINER_TOPICS: dict[str, dict[str, str]] = {
         "security_note": "Chứng minh việc xoay MAC ngẫu nhiên vẫn có thể bị liên kết nếu payload quảng bá không đổi.",
     },
     "jitter": {
-        "title": "Advertising Interval & Jitter (Độ ổn định chu kỳ)",
+        "title": "Advertising Interval và Jitter (độ ổn định chu kỳ)",
         "summary": (
             "Đo khoảng thời gian trung bình (ms) và độ lệch giữa các gói quảng bá liên tiếp của một MAC."
         ),
@@ -159,7 +159,7 @@ def get_vendor_remediation(vendor_or_name: str, finding_id: str) -> dict[str, st
         }
 
     return {
-        "platform": "Bluetooth SIG / Android & Generic BLE",
+        "platform": "Bluetooth SIG / Android và Generic BLE",
         "snippet": (
             "PERMISSION_READ_ENCRYPTED_MITM / PERMISSION_WRITE_ENCRYPTED_MITM"
             if "WRITE" in finding_id or "READ" in finding_id
@@ -174,7 +174,7 @@ def compute_security_grade(
     *,
     verified_unauth_writes: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Compute overall 0-100 Security & Privacy score and A-F letter grade."""
+    """Compute overall 0-100 Security and Privacy score and A-F letter grade."""
     score = 100
     breakdown: list[dict[str, Any]] = []
     findings = report.get("findings") or []
@@ -333,7 +333,7 @@ def _flatten_chars(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def compare_gatt_snapshots(before_report: dict[str, Any], after_report: dict[str, Any]) -> dict[str, Any]:
-    """Compare two GATT audit reports (Before vs After remediation) by characteristic & grade."""
+    """Compare two GATT audit reports by characteristic and grade."""
     b_chars = _flatten_chars(before_report)
     a_chars = _flatten_chars(after_report)
     all_uuids = sorted(set(b_chars.keys()) | set(a_chars.keys()))
