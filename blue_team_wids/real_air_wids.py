@@ -655,7 +655,9 @@ class RealAirWidsMonitor:
         if not 0.0 <= float(interval_ms) <= 1000.0:
             raise ValueError("Khoảng thời gian mô phỏng phải nằm trong khoảng 0 đến 1000 ms.")
 
-        start_ts = time.time()
+        start_ts = time.time() - (
+            (int(count) - 1) * float(interval_ms) / 1000.0
+        )
         all_alerts: list[RealAirAlert] = []
         for index in range(int(count)):
             dissected = build_simulated_advertisement(
@@ -957,6 +959,37 @@ class RealAirWidsMonitor:
             if alert:
                 fired.append(alert)
 
+        # Rule 4b: A non-whitelisted MAC advertises the trusted label of a
+        # different whitelisted device. This is a stronger spoofing indicator
+        # than a generic duplicate name because the attacker is targeting one
+        # specific device the analyst already marked as trusted.
+        if not is_whitelisted and not is_unnamed:
+            trusted_labels = {
+                str(item.get("label", "")).strip().lower(): str(
+                    item.get("address", "")
+                ).upper()
+                for item in self._whitelist.values()
+                if str(item.get("label", "")).strip()
+            }
+            expected_address = trusted_labels.get(raw_name.lower())
+            if expected_address and expected_address != norm_addr:
+                alert = self._fire_alert(
+                    now,
+                    f"WL_NAME:{raw_name.lower()}:{norm_addr}",
+                    "WHITELIST_NAME_IMPERSONATION",
+                    "HIGH",
+                    f"MAC lạ {address} đang mạo danh tên thiết bị tin cậy '{raw_name}' của {expected_address}",
+                    {
+                        "address": address,
+                        "name": raw_name,
+                        "vendor": merged_vendor,
+                        "expected_address": expected_address,
+                        "rssi": rssi,
+                    },
+                )
+                if alert:
+                    fired.append(alert)
+
         # Rule 5: Non-whitelisted Tracker persistence (Anti-Stalking detection).
         if merged_tracker and not is_whitelisted:
             t_first = self._tracker_first_seen.setdefault(address, now)
@@ -1122,6 +1155,23 @@ class RealAirWidsMonitor:
                 return result
         raise KeyError(alert_id)
 
+    def get_alert_statistics(self) -> dict[str, Any]:
+        """Summarize alerts by severity, rule and analyst triage state."""
+        by_severity = {severity: 0 for severity in ("CRITICAL", "HIGH", "MEDIUM", "LOW")}
+        by_rule: dict[str, int] = {}
+        by_triage = {status: 0 for status in ("NEW", "REVIEWED", "SUPPRESSED", "TRUSTED")}
+        for alert in self._alerts:
+            by_severity[alert.severity] = by_severity.get(alert.severity, 0) + 1
+            by_rule[alert.rule_id] = by_rule.get(alert.rule_id, 0) + 1
+            status = self._alert_triage.get(alert.alert_id, "NEW")
+            by_triage[status] = by_triage.get(status, 0) + 1
+        return {
+            "total": len(self._alerts),
+            "by_severity": by_severity,
+            "by_rule": dict(sorted(by_rule.items(), key=lambda item: item[1], reverse=True)),
+            "by_triage": by_triage,
+        }
+
     def export_recording_text(self, *, privacy_safe: bool = True) -> str:
         """Return the latest capture as bounded JSONL, optionally redacted for sharing."""
         if self._recording_fh is not None:
@@ -1165,9 +1215,13 @@ class RealAirWidsMonitor:
             for idx in range(len(members) - 1):
                 prev_m = members[idx]
                 next_m = members[idx + 1]
-                overlap_s = prev_m["last_seen"] - next_m["first_seen"]
+                gap_s = next_m["first_seen"] - prev_m["last_seen"]
                 rssi_diff = abs(prev_m["last_rssi"] - next_m["last_rssi"])
-                if overlap_s <= 3.0 and rssi_diff <= 10:
+                # A handover needs the two MACs to appear close in time. A
+                # negative overlap larger than the scan granularity means the
+                # previous MAC was still advertising long after the next one
+                # appeared, which is simultaneous presence, not a handover.
+                if -3.0 <= gap_s <= 120.0 and rssi_diff <= 10:
                     handover_match = True
                     break
 
@@ -1251,6 +1305,7 @@ class RealAirWidsMonitor:
                 "packet_history_limit": MAX_PACKET_HISTORY,
             },
             "alert_count": len(self._alerts),
+            "alert_stats": self.get_alert_statistics(),
             "calibration": dict(self._calibration),
             "recording": self.get_recording_status(),
             "whitelist": self.get_whitelist_summary(),

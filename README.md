@@ -1,5 +1,16 @@
 # BTLE Security Auditor, Packet Dissector, BLE ADV WIDS-Lite - MCP Server
 
+## Changelog v3.0.0
+
+- Thêm kiểm tra toàn vẹn capture offline ở CLI, Web API, Web UI và MCP; kết quả
+  được đưa vào Evidence ZIP kèm hash của từng file.
+- Thêm rule WIDS `WHITELIST_NAME_IMPERSONATION`, thống kê alert theo triage và
+  sửa cửa sổ tương quan RPA để không nhận nhầm thiết bị hiện diện đồng thời.
+- Hex Inspector bổ sung CRC32, CRC-16/CCITT-FALSE, SUM8, XOR8, Base64 và UTF-16LE.
+- GATT audit bổ sung finding cho Write Without Response và notification không mã hóa.
+- Sửa WebSocket dùng được trên port khác 8000, tự kết nối lại và xử lý
+  `Content-Length` sai; snapshot ID không còn trùng; demo dùng thời gian hiện tại.
+
 
 ## Tính năng chính
 1. **CLI Core (`scripts/real_ble_cli.py`)**
@@ -7,16 +18,18 @@
    * `enum` / `inspect`: Kết nối, liệt kê cây GATT Services/Characteristics/Descriptors, kiểm toán lỗ hổng không phá hủy.
    * `read` / `write`: Đọc và kiểm chứng quyền ghi (`Unauthenticated Write` vs `Insufficient Authentication`) theo UTF-8 hoặc Hex.
    * `monitor`: Giám sát Advertisement BLE WIDS-Lite thời gian thực và xuất CSV.
-   * Hỗ trợ xuất kết quả qua `-f / --format` (`table`, `json`, `markdown`) và `-o / --output`.
+   * `dissect`: Bóc tách lại file scan JSON đã lưu mà không cần Bluetooth.
+   * `capture-verify`: Kiểm tra offline schema, thứ tự packet và SHA-256 hash chain của file `.jsonl`.
+   * Hỗ trợ xuất kết quả qua `-f / --format` (`table`, `json`, `markdown`) và `-o / --output`; `--version` in phiên bản hiện tại.
 
 2. **Web UI SOC Dashboard (`web_ui/` - FastAPI + WebSocket)**
    * **Tab 1 - `1. Quét và phân tích`:** Quét BLE thật, bóc tách gói quảng bá, nhập trực tiếp file `.json` xuất từ CLI (`Nạp JSON`) hoặc chạy phiên mẫu không cần Bluetooth (`Nạp Demo`).
    * **Tab 2 - `2. GATT audit`:** Cây GATT tương tác, lọc theo quyền (`ALLOWED Reads`, `Writable`, `Notify`), Re-Read, Write Test kiểm tra phân quyền với one-time scope token, và Live Notify/Indicate Stream.
-   * **Tab 3 - `3. Giám sát BLE` (WIDS-Lite):** Giám sát Advertisement do adapter cung cấp, **Auto-Calibrate Baseline (8s)** chống cảnh báo giả, Whitelist Baseline, phát hiện chỉ báo HID/OTA, tracker, gom cụm MAC xoay vòng (`RPA`) theo dấu vân tay payload, Packet Capture (`.jsonl`), Packet Timeline, Packet Detail Inspector và Alert Triage.
+   * **Tab 3 - `3. Giám sát BLE` (WIDS-Lite):** Giám sát Advertisement do adapter cung cấp, **Auto-Calibrate Baseline (8s)** chống cảnh báo giả, Whitelist Baseline, phát hiện chỉ báo HID/OTA, tracker, gom cụm MAC xoay vòng (`RPA`) theo dấu vân tay payload, Packet Capture (`.jsonl`), Packet Timeline, Packet Detail Inspector, Alert Triage, thống kê triage và **Verify Capture Integrity** offline.
    * Xuất báo cáo từ header: **Báo cáo HTML**, **Markdown**, **JSON**, **CSV** và **Gói bằng chứng** (Evidence ZIP đã redaction).
 
 3. **Official MCP Server (`mcp_server/ble_mcp_server.py`)**
-   * Kết nối trực tiếp với Claude Desktop / AI Agents qua `stdio` dùng cấu hình mẫu [claude_desktop_config.json.example](claude_desktop_config.json.example), cung cấp **9 tools**: `ble_scan_devices`, `ble_dissect_device`, `ble_enumerate_gatt`, `ble_read_characteristic`, `ble_write_characteristic`, `ble_audit_markdown_report`, `ble_air_wids_sweep`, `ble_compare_snapshots`, và `ble_windows_bonded_audit`.
+   * Kết nối trực tiếp với Claude Desktop / AI Agents qua `stdio` dùng cấu hình mẫu [claude_desktop_config.json.example](claude_desktop_config.json.example), cung cấp **11 tools**: `ble_scan_devices`, `ble_dissect_device`, `ble_enumerate_gatt`, `ble_read_characteristic`, `ble_write_characteristic`, `ble_audit_markdown_report`, `ble_air_wids_sweep`, `ble_compare_snapshots`, `ble_windows_bonded_audit`, `ble_verify_capture`, và `ble_hex_inspect`.
 
 4. **Tài liệu báo cáo đồ án (`docs/REPORT_DRAFT.md`)**
    * Tổng hợp đầy đủ 4 chương lý thuyết, khảo sát công cụ, kiến trúc hệ thống và kịch bản thực nghiệm chi tiết.
@@ -43,6 +56,9 @@ python scripts\real_ble_cli.py read -m AA:BB:CC:DD:EE:FF -u 00002a19-0000-1000-8
 $env:BTLE_ALLOWED_TARGETS = "AA:BB:CC:DD:EE:FF"
 python scripts\real_ble_cli.py write -m AA:BB:CC:DD:EE:FF -u <UUID> -d "TEST" --encoding utf8 --authorized
 python scripts\real_ble_cli.py monitor --duration 15 --csv captures\air_devices.csv
+python scripts\real_ble_cli.py dissect -i data\scan_result.json -f markdown
+python scripts\real_ble_cli.py capture-verify -i captures\sessions\air_<timestamp>.jsonl
+python scripts\real_ble_cli.py --version
 ```
 
 ### Kiểm tra tự động
@@ -53,9 +69,10 @@ Kiểm tra offline là mặc định và không cần bật Bluetooth:
 python scripts\verify_offline.py
 ```
 
-Offline suite hiện kiểm tra **16 regression tests**, gồm schema, GATT Event
-Capture, Packet Capture hash chain, Lab Simulator, WIDS source filter, Alert
-Triage, WebSocket loopback origin validation và MCP Server tool/write-gate.
+Offline suite hiện kiểm tra 21 nhóm regression, gồm schema, GATT Event
+Capture, Packet Capture hash chain, capture forensics, Lab Simulator, WIDS
+source filter, quy tắc mạo danh whitelist, tương quan RPA, WebSocket Origin và
+Alert Triage.
 
 Kiểm tra Web UI:
 
@@ -228,6 +245,13 @@ packet và hash chain trước khi nạp lại vào WIDS. Các file cũ chỉ c�
 `dissected` vẫn được replay để tương thích nhưng được đánh dấu
 `legacy_wids_jsonl` và không có xác minh toàn vẹn.
 
+Nút `Xác minh toàn vẹn` (hoặc `capture-verify` ở CLI) kiểm tra một file capture
+mà không nạp packet vào WIDS. Kết quả gồm `VERIFIED`, `EMPTY`,
+`LEGACY_UNVERIFIED` hoặc `FAILED`, số packet đã xác minh, SHA-256 chain head,
+danh sách MAC, nguồn packet và lỗi theo dòng. Evidence ZIP có thêm
+`capture_verification.json` và `file_hashes` trong `manifest.json` để người nhận
+kiểm tra lại từng file trước khi sử dụng.
+
 Capture này không phải raw link-layer PCAP, không thu toàn bộ traffic 2.4 GHz
 và không thay thế BLE sniffer chuyên dụng. Evidence ZIP chỉ chứa bản
 `packet_capture.jsonl` đã redaction raw AD sections và device identifiers.
@@ -258,7 +282,16 @@ Trong tab `3. Giám sát BLE` có các view hỗ trợ phân tích và trình b�
 - Capture Quality Metrics: tổng packet, độ phủ Raw AD và packet bị bỏ qua.
 - Alert filter theo `Critical`, `High`, `Medium`, `Low`.
 - Alert Triage: `NEW`, `REVIEWED`, `SUPPRESSED`, `TRUSTED`.
+- Alert statistics: số cảnh báo theo mức độ, rule và trạng thái triage.
 - `Xem bằng chứng gói`: mở packet liên quan trực tiếp từ alert.
+- `Xác minh capture`: kiểm tra hash chain trước khi replay hoặc chia sẻ.
+
+WIDS còn có rule `WHITELIST_NAME_IMPERSONATION`: một MAC ngoài whitelist phát
+đúng tên hiển thị của thiết bị đã được đánh dấu tin cậy. Đây là chỉ báo mạo danh
+mạnh hơn trùng tên thông thường, vì kẻ tấn công đang nhắm vào một thiết bị cụ thể.
+Tương quan RPA chỉ gắn nhãn `LIKELY_SAME_PHYSICAL_DEVICE` khi hai MAC xuất hiện
+cách nhau tối đa 120 giây, tránh nhầm hai thiết bị cùng profile đang hiện diện
+đồng thời thành một lần chuyển MAC.
 
 Packet Timeline giữ tối đa 250 packet gần nhất trong bộ nhớ ứng dụng. File
 Packet Capture `.jsonl` vẫn là nguồn lưu trữ dài hạn và có thể replay sau khi

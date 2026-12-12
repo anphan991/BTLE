@@ -10,7 +10,7 @@ import secrets
 from pathlib import Path
 import time
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from bleak.backends.device import BLEDevice
@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ble_core.audit import AuditTrail
+from ble_core.capture_forensics import verify_capture_file
 from ble_core.exporters import format_enum_markdown, format_scan_markdown
 from ble_core.hex_inspector import inspect_hex_payload
 from ble_core.injection_simulator import normalize_simulation_payload
@@ -49,6 +50,7 @@ from ble_core.validation import (
     validate_uuid,
 )
 from ble_core.windows_bonded import audit_windows_bonded_devices
+from ble_core.version import __version__
 from blue_team_wids.real_air_wids import RealAirWidsMonitor
 from red_team.gatt_session import GattSessionManager
 from red_team.real_ble_auditor import (
@@ -401,7 +403,8 @@ class RealBleOrchestrator:
         self.audit.set_source(self.session_source)
 
         # Synthetic events make the WIDS tab useful in a presentation without live radio.
-        for timestamp in (1000.0, 1000.2, 1000.4):
+        now = time.time()
+        for timestamp in (now - 0.4, now - 0.2, now):
             self.air_wids.ingest_advertisement(
                 address="12:34:56:78:9A:BC",
                 name="Demo Keyboard",
@@ -410,7 +413,7 @@ class RealBleOrchestrator:
                 has_hid=True,
                 timestamp=timestamp,
             )
-        for timestamp in (1001.0, 1003.5, 1006.5):
+        for timestamp in (now - 5.5, now - 3.0, now):
             self.air_wids.ingest_advertisement(
                 address="DE:AD:00:00:00:01",
                 name="Demo OTA Sensor",
@@ -516,7 +519,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="BTLE Security Auditor, Packet Dissector - BLE ADV WIDS-Lite",
-    version="2.2.0",
+    version=__version__,
     lifespan=lifespan,
 )
 
@@ -524,7 +527,7 @@ app = FastAPI(
 @app.middleware("http")
 async def disable_static_cache(request, call_next):
     host = request.headers.get("host", "127.0.0.1:8000")
-    host_name = host.split(":", 1)[0].strip("[]").lower()
+    host_name = _host_without_port(host)
     if host_name not in {"localhost", "127.0.0.1", "::1"}:
         return JSONResponse(
             status_code=403,
@@ -532,7 +535,13 @@ async def disable_static_cache(request, call_next):
         )
     if request.url.path == "/api/import/json":
         content_length = request.headers.get("content-length")
-        if content_length and int(content_length) > MAX_IMPORT_JSON_BYTES:
+        declared_bytes = 0
+        if content_length:
+            try:
+                declared_bytes = int(content_length)
+            except ValueError:
+                declared_bytes = 0
+        if declared_bytes > MAX_IMPORT_JSON_BYTES:
             return JSONResponse(
                 status_code=413,
                 content={"detail": "JSON import vượt quá giới hạn 2 MB."},
@@ -1086,6 +1095,32 @@ async def api_wids_sessions() -> dict[str, Any]:
     return {"sessions": app.state.orch.air_wids.list_recorded_sessions()}
 
 
+@app.get("/api/wids/sessions/{filename}/verify")
+async def api_wids_session_verify(filename: str) -> dict[str, Any]:
+    """Verify one recorded capture offline without replaying it into WIDS."""
+    orch: RealBleOrchestrator = app.state.orch
+    try:
+        safe_name = validate_filename(filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    path = orch.air_wids.sessions_dir / safe_name
+    if not path.exists() or not path.is_file():
+        raise HTTPException(status_code=404, detail="Không tìm thấy file packet capture.")
+    try:
+        result = verify_capture_file(path)
+    except ValueError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    orch.audit.log(
+        "wids_capture_verify",
+        target=safe_name,
+        details={
+            "integrity_status": result["integrity_status"],
+            "packet_count": result["packet_count"],
+        },
+    )
+    return result
+
+
 @app.get("/api/wids/sessions/{filename}")
 async def api_wids_session_download(filename: str) -> Response:
     try:
@@ -1118,6 +1153,9 @@ async def api_wids_replay(payload: ReplayRequest) -> dict[str, Any]:
     except FileNotFoundError as exc:
         orch.audit.log("wids_replay", success=False, target=payload.filename, details={"error": str(exc)})
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        orch.audit.log("wids_replay", success=False, target=payload.filename, details={"error": str(exc)})
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/wids/watch")
@@ -1239,56 +1277,72 @@ async def api_export_evidence() -> Response:
         for item in redact_evidence(orch.gatt_session.get_state().get("gatt_events", []))
     )
     packet_capture_lines = orch.air_wids.export_recording_text(privacy_safe=True)
-    files = [
-        "manifest.json",
-        "btle_session.json",
-        "report.html",
-        "devices.csv",
-        "audit.jsonl",
-        "gatt_events.jsonl",
-        "packet_capture.jsonl",
-        "wids_session_index.json",
-        "privacy_notice.json",
-    ]
+    capture_verification: dict[str, Any] = {
+        "integrity_status": "NO_CAPTURE",
+        "integrity_detail": "Phiên hiện tại chưa có packet capture.",
+    }
+    recording_name = orch.air_wids.get_recording_status().get("file")
+    if recording_name:
+        try:
+            capture_verification = verify_capture_file(
+                orch.air_wids.sessions_dir / str(recording_name)
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            capture_verification = {
+                "filename": recording_name,
+                "integrity_status": "FAILED",
+                "error": str(exc),
+            }
 
+    entries: dict[str, str] = {
+        "btle_session.json": json.dumps(session_payload, ensure_ascii=False, indent=2),
+        "report.html": report_html,
+        "devices.csv": orch.export_devices_csv(privacy_safe=True),
+        "audit.jsonl": audit_lines + ("\n" if audit_lines else ""),
+        "gatt_events.jsonl": gatt_lines + ("\n" if gatt_lines else ""),
+        "packet_capture.jsonl": packet_capture_lines,
+        "wids_session_index.json": json.dumps(
+            orch.air_wids.list_recorded_sessions(), ensure_ascii=False, indent=2
+        ),
+        "capture_verification.json": json.dumps(
+            redact_evidence(capture_verification), ensure_ascii=False, indent=2
+        ),
+        "privacy_notice.json": json.dumps(
+            {
+                "privacy_safe": True,
+                "redacted": [
+                    "device identifiers",
+                    "raw GATT payloads",
+                    "notification values",
+                    "raw Advertisement sections",
+                ],
+                "included": ["redacted packet_capture.jsonl", "capture verification summary"],
+                "note": "Review the local capture separately when raw Advertisement bytes are required.",
+            },
+            ensure_ascii=False,
+            indent=2,
+        ),
+    }
+    file_hashes = {
+        name: hashlib.sha256(content.encode("utf-8")).hexdigest()
+        for name, content in entries.items()
+    }
+    files = sorted([*entries, "manifest.json"])
     manifest = {
         "schema_version": session_payload["schema_version"],
         "document_type": "btle_evidence_package",
         "privacy_safe": True,
         "session": session_payload["session"],
         "files": files,
+        "file_hashes": file_hashes,
+        "capture_verification": capture_verification.get("integrity_status"),
     }
+    entries["manifest.json"] = json.dumps(manifest, ensure_ascii=False, indent=2)
+
     archive = io.BytesIO()
     with ZipFile(archive, "w", compression=ZIP_DEFLATED) as bundle:
-        bundle.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
-        bundle.writestr("btle_session.json", json.dumps(session_payload, ensure_ascii=False, indent=2))
-        bundle.writestr("report.html", report_html)
-        bundle.writestr("devices.csv", orch.export_devices_csv(privacy_safe=True))
-        bundle.writestr("audit.jsonl", audit_lines + ("\n" if audit_lines else ""))
-        bundle.writestr("gatt_events.jsonl", gatt_lines + ("\n" if gatt_lines else ""))
-        bundle.writestr("packet_capture.jsonl", packet_capture_lines)
-        bundle.writestr(
-            "wids_session_index.json",
-            json.dumps(orch.air_wids.list_recorded_sessions(), ensure_ascii=False, indent=2),
-        )
-        bundle.writestr(
-            "privacy_notice.json",
-            json.dumps(
-                {
-                    "privacy_safe": True,
-                    "redacted": [
-                        "device identifiers",
-                        "raw GATT payloads",
-                        "notification values",
-                        "raw Advertisement sections",
-                    ],
-                    "included": ["redacted packet_capture.jsonl"],
-                    "note": "Review the local capture separately when raw Advertisement bytes are required.",
-                },
-                ensure_ascii=False,
-                indent=2,
-            ),
-        )
+        for name in files:
+            bundle.writestr(name, entries[name])
     archive_bytes = archive.getvalue()
     if len(archive_bytes) > MAX_EVIDENCE_BYTES:
         raise HTTPException(status_code=413, detail="Evidence ZIP vượt quá giới hạn an toàn.")
@@ -1304,6 +1358,43 @@ async def api_export_evidence() -> Response:
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
+def _host_without_port(host_header: str) -> str:
+    host = (host_header or "").strip()
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end].lower() if end != -1 else ""
+    return host.partition(":")[0].strip().lower()
+
+
+def _host_port(host_header: str) -> int | None:
+    host = (host_header or "").strip()
+    if host.startswith("["):
+        end = host.find("]")
+        rest = host[end + 1 :] if end != -1 else ""
+        return int(rest[1:]) if rest.startswith(":") and rest[1:].isdigit() else None
+    _, _, port_text = host.partition(":")
+    return int(port_text) if port_text.isdigit() else None
+
+
+def _loopback_origin_allowed(origin: str | None, host_header: str) -> bool:
+    """Accept same-port loopback Origins so the UI works on non-8000 ports."""
+    if not origin:
+        return False
+    try:
+        parsed = urlsplit(origin)
+        origin_port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    if (parsed.hostname or "").lower() not in LOOPBACK_HOSTS:
+        return False
+    request_port = _host_port(host_header)
+    if origin_port is not None and request_port is not None and origin_port != request_port:
+        return False
+    return True
+
+
 def is_allowed_ws_request(
     *,
     host: str | None,
@@ -1311,20 +1402,14 @@ def is_allowed_ws_request(
     token: str | None,
     expected_token: str,
 ) -> bool:
-    """Validate loopback host, matching origin on any loopback port, and session token."""
+    """Validate loopback host, same-port origin, and session token."""
     if not host or not origin or not token:
         return False
     if not secrets.compare_digest(token, expected_token):
         return False
-    host_parsed = urlparse(f"http://{host}")
-    origin_parsed = urlparse(origin)
-    if origin_parsed.scheme not in {"http", "https"}:
+    if _host_without_port(host) not in LOOPBACK_HOSTS:
         return False
-    host_name = (host_parsed.hostname or "").lower()
-    origin_name = (origin_parsed.hostname or "").lower()
-    if host_name not in LOOPBACK_HOSTS or origin_name not in LOOPBACK_HOSTS:
-        return False
-    return origin_parsed.netloc.lower() == host_parsed.netloc.lower()
+    return _loopback_origin_allowed(origin, host)
 
 
 @app.websocket("/ws/live")

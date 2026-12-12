@@ -562,6 +562,50 @@ async def enumerate_and_audit_client(
                     }
                 )
 
+            if (
+                not link_encrypted
+                and svc_lower not in STANDARD_SYSTEM_UUIDS
+                and "write-without-response" in props
+            ):
+                findings.append(
+                    {
+                        "finding_id": "REAL-GATT-WRITE-WITHOUT-RESPONSE",
+                        "title": f"Unacknowledged Write Surface ({char_label})",
+                        "severity": "MEDIUM",
+                        "characteristic_uuid": char_uuid,
+                        "evidence": (
+                            f"Properties={', '.join(props)} and link security context="
+                            f"{security_context}; commands can be sent without an ATT response."
+                        ),
+                        "impact": "Write Without Response gives no per-command acknowledgement, making replay and blind state changes harder to detect.",
+                        "remediation": "Require authenticated encryption and application-level acknowledgement for state-changing commands.",
+                        "confidence": "MEDIUM",
+                        "verification": "INFERRED_FROM_PROPERTIES",
+                    }
+                )
+
+            if (
+                not link_encrypted
+                and svc_lower not in STANDARD_SYSTEM_UUIDS
+                and ("notify" in props or "indicate" in props)
+            ):
+                findings.append(
+                    {
+                        "finding_id": "REAL-GATT-UNAUTHENTICATED-NOTIFY",
+                        "title": f"Unencrypted Notification Channel ({char_label})",
+                        "severity": "LOW",
+                        "characteristic_uuid": char_uuid,
+                        "evidence": (
+                            f"Properties={', '.join(props)} on service '{svc_label}' "
+                            f"while link security context={security_context}."
+                        ),
+                        "impact": "Notifications may expose telemetry or state changes to any client that can subscribe.",
+                        "remediation": "Require an encrypted, authenticated link before enabling notifications on custom services.",
+                        "confidence": "MEDIUM",
+                        "verification": "INFERRED_FROM_PROPERTIES",
+                    }
+                )
+
             chars_out.append(
                 {
                     "uuid": char_uuid,
@@ -616,6 +660,7 @@ async def inspect_and_audit_real_device(
     read_chars: bool = True,
 ) -> dict[str, Any]:
     """Connect to a real BLE device, enumerate GATT, run safe checks, and disconnect."""
+    address = validate_target(address)
     try:
         async with BleakClient(address, timeout=timeout_s) as client:
             return await enumerate_and_audit_client(

@@ -19,6 +19,7 @@ from web_ui.app import (  # noqa: E402
     HexInspectRequest,
     ImportJsonRequest,
     RealBleOrchestrator,
+    RecordStartRequest,
     app,
     api_export_devices_csv,
     api_export_evidence,
@@ -29,6 +30,9 @@ from web_ui.app import (  # noqa: E402
     api_import_json,
     api_demo_load,
     api_status,
+    api_wids_record_start,
+    api_wids_record_stop,
+    api_wids_session_verify,
 )
 
 
@@ -57,10 +61,10 @@ def run() -> int:
             sessions_dir=tmp_path / "sessions",
         )
         app.state.orch = orchestrator
-        return _run_smoke(tmp_path)
+        return _run_smoke(tmp_path, orchestrator)
 
 
-def _run_smoke(_tmp_path: Path) -> int:
+def _run_smoke(_tmp_path: Path, orchestrator: RealBleOrchestrator) -> int:
     try:
         html = (ROOT_DIR / "web_ui" / "static" / "index.html").read_text(encoding="utf-8")
         js = (ROOT_DIR / "web_ui" / "static" / "app.js").read_text(encoding="utf-8")
@@ -118,6 +122,24 @@ def _run_smoke(_tmp_path: Path) -> int:
         assert len(current["devices"]) == 2
         assert current["hardware"]["mode"] == "LAPTOP_BUILTIN_BLUETOOTH"
 
+        recording = call_without_event_loop(
+            api_wids_record_start(RecordStartRequest(label="smoke"))
+        )
+        orchestrator.air_wids.ingest_advertisement(
+            address="F0:00:00:00:00:99",
+            name="Smoke Capture Device",
+            rssi=-60,
+            vendor="Lab",
+        )
+        stopped = call_without_event_loop(api_wids_record_stop())
+        capture_name = recording["recording"]["file"]
+        assert stopped["recording"]["packet_count"] == 1
+        verification = call_without_event_loop(api_wids_session_verify(capture_name))
+        assert verification["integrity_status"] == "VERIFIED"
+        assert verification["packet_count"] == 1
+        assert verification["unique_addresses"] == 1
+        assert verification["verified_packets"] == 1
+
         report = call_without_event_loop(api_export_report())
         assert "Báo cáo Kiểm toán Bảo mật BTLE" in response_content(report)
         markdown = call_without_event_loop(api_export_markdown())
@@ -129,6 +151,10 @@ def _run_smoke(_tmp_path: Path) -> int:
         assert any(getattr(route, "path", "") == "/ws/live" for route in app.routes)
         assert any(getattr(route, "path", "") == "/api/export/evidence" for route in app.routes)
         assert any(getattr(route, "path", "") == "/api/wids/sessions/{filename}" for route in app.routes)
+        assert any(
+            getattr(route, "path", "") == "/api/wids/sessions/{filename}/verify"
+            for route in app.routes
+        )
         assert any(getattr(route, "path", "") == "/api/wids/injection/simulate" for route in app.routes)
         assert any(getattr(route, "path", "") == "/api/wids/packets" for route in app.routes)
         assert any(getattr(route, "path", "") == "/api/wids/packets/{packet_id}" for route in app.routes)
@@ -146,9 +172,12 @@ def _run_smoke(_tmp_path: Path) -> int:
                 "packet_capture.jsonl",
                 "wids_session_index.json",
                 "privacy_notice.json",
+                "capture_verification.json",
             }.issubset(names)
             manifest = json.loads(bundle.read("manifest.json").decode("utf-8"))
             assert manifest["privacy_safe"] is True
+            assert manifest["capture_verification"] == "VERIFIED"
+            assert set(manifest["file_hashes"]) == set(manifest["files"]) - {"manifest.json"}
 
         print("WEB_UI_SMOKE_PASS")
         print("  transport       = direct application calls")
@@ -158,6 +187,8 @@ def _run_smoke(_tmp_path: Path) -> int:
     except Exception as exc:
         print(f"WEB_UI_SMOKE_FAILED: {type(exc).__name__}: {exc}")
         return 1
+
+
 def call_without_event_loop(coroutine: object) -> Any:
     """Run an endpoint that does not await external I/O without creating a loop."""
     try:

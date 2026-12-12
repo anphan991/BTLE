@@ -13,11 +13,13 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from ble_core.capture_forensics import verify_capture_file  # noqa: E402
 from ble_core.exporters import format_enum_markdown  # noqa: E402
+from ble_core.hex_inspector import inspect_hex_payload  # noqa: E402
 from ble_core.security_intel import compare_gatt_snapshots, load_gatt_snapshot  # noqa: E402
-from ble_core.validation import bounded_duration  # noqa: E402
+from ble_core.validation import bounded_duration, validate_filename  # noqa: E402
 from ble_core.windows_bonded import audit_windows_bonded_devices  # noqa: E402
-from blue_team_wids.real_air_wids import RealAirWidsMonitor  # noqa: E402
+from blue_team_wids.real_air_wids import SESSIONS_DIR, RealAirWidsMonitor  # noqa: E402
 from red_team.real_ble_auditor import (  # noqa: E402
     inspect_and_audit_real_device,
     parse_write_payload,
@@ -176,6 +178,22 @@ async def ble_compare_snapshots(before_id: str, after_id: str) -> dict[str, Any]
 async def ble_windows_bonded_audit() -> dict[str, Any]:
     """List paired/bonded Bluetooth devices in Windows OS and check their pairing protection levels."""
     return await audit_windows_bonded_devices()
+
+
+@mcp.tool()
+async def ble_verify_capture(filename: str) -> dict[str, Any]:
+    """Verify the SHA-256 hash chain and sequence of a recorded WIDS .jsonl capture offline."""
+    safe_name = validate_filename(filename)
+    path = SESSIONS_DIR / safe_name
+    if not path.exists():
+        raise FileNotFoundError(f"Không tìm thấy file capture '{safe_name}'.")
+    return verify_capture_file(path)
+
+
+@mcp.tool()
+async def ble_hex_inspect(payload_hex: str) -> dict[str, Any]:
+    """Decode raw hex bytes into ASCII, integers, floats, checksums and per-byte bitfields."""
+    return inspect_hex_payload(payload_hex)
 
 
 def main() -> None:

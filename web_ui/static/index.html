@@ -231,12 +231,16 @@
             <select id="replay-session-select" class="input-sm"></select>
           </label>
           <button id="btn-download-capture" class="btn btn-sm btn-secondary">Tải phiên ghi</button>
+          <button id="btn-verify-capture" class="btn btn-sm btn-secondary">Xác minh toàn vẹn</button>
           <button id="btn-replay-session" class="btn btn-sm btn-primary">Phát lại phiên</button>
         </div>
         <div class="capture-status-row">
           <span id="recording-pill" class="pill pill-muted">Trạng thái: chưa ghi</span>
           <span id="capture-selection-pill" class="pill pill-neutral">Phát lại: chưa chọn file</span>
           <span id="capture-integrity-pill" class="pill pill-neutral">Toàn vẹn: -</span>
+        </div>
+        <div id="capture-verify-result" class="sim-result" aria-live="polite">
+          Chọn một phiên ghi và bấm Xác minh toàn vẹn để kiểm tra hash chain.
         </div>
       </div>
 
@@ -405,6 +409,7 @@
                 <option value="LOW">Thấp</option>
               </select>
             </label>
+            <span id="wids-alert-stats" class="pill pill-neutral">Mới 0 / Đã xem 0</span>
             <span id="wids-alert-visible-count" class="pill pill-neutral">0 cảnh báo</span>
           </div>
         </div>
@@ -509,6 +514,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>

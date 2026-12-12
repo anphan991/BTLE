@@ -99,7 +99,11 @@ def normalize_finding(finding: dict[str, Any], *, source: str = "live") -> dict[
             "REAL-GATT-DEVICE-FINGERPRINT",
         }:
             result["confidence"] = "HIGH"
-        elif finding_id == "REAL-GATT-WRITABLE-SURFACE":
+        elif finding_id in {
+            "REAL-GATT-WRITABLE-SURFACE",
+            "REAL-GATT-WRITE-WITHOUT-RESPONSE",
+            "REAL-GATT-UNAUTHENTICATED-NOTIFY",
+        }:
             result["confidence"] = "MEDIUM"
         else:
             result["confidence"] = "MEDIUM"
@@ -110,7 +114,12 @@ def normalize_finding(finding: dict[str, Any], *, source: str = "live") -> dict[
     if "verification" not in result:
         result["verification"] = (
             "OBSERVED"
-            if finding_id != "REAL-GATT-WRITABLE-SURFACE"
+            if finding_id
+            not in {
+                "REAL-GATT-WRITABLE-SURFACE",
+                "REAL-GATT-WRITE-WITHOUT-RESPONSE",
+                "REAL-GATT-UNAUTHENTICATED-NOTIFY",
+            }
             else "INFERRED_FROM_PROPERTIES"
         )
     result.setdefault(

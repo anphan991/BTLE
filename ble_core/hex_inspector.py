@@ -2,12 +2,36 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timezone
 import math
 import struct
 from typing import Any
+import zlib
 
 from ble_core.validation import MAX_HEX_INSPECT_BYTES, validate_hex_input
+
+
+def crc16_ccitt_false(raw: bytes) -> int:
+    """Return CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF) for firmware fields."""
+    crc = 0xFFFF
+    for byte in raw:
+        crc ^= byte << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
+    return crc
+
+
+def _checksum_summary(raw: bytes) -> dict[str, str]:
+    xor_value = 0
+    for byte in raw:
+        xor_value ^= byte
+    return {
+        "crc32": f"0x{zlib.crc32(raw) & 0xFFFFFFFF:08X}",
+        "crc16_ccitt_false": f"0x{crc16_ccitt_false(raw):04X}",
+        "sum8": f"0x{sum(raw) & 0xFF:02X}",
+        "xor8": f"0x{xor_value:02X}",
+    }
 
 
 def inspect_hex_payload(hex_input: str) -> dict[str, Any]:
@@ -76,11 +100,17 @@ def inspect_hex_payload(hex_input: str) -> dict[str, Any]:
         scalars["uint64_le"] = int.from_bytes(raw[:8], "little", signed=False)
         scalars["uint64_be"] = int.from_bytes(raw[:8], "big", signed=False)
 
+    utf16_text = raw.decode("utf-16-le", errors="ignore").strip("\x00")
+    utf16_readable = bool(utf16_text) and all(32 <= ord(ch) <= 126 for ch in utf16_text)
+
     return {
         "length": len(raw),
         "hex": spaced_hex,
         "compact_hex": f"0x{raw.hex()}",
         "ascii": ascii_view,
+        "base64": base64.b64encode(raw).decode("ascii"),
+        "utf16le": utf16_text if utf16_readable else None,
+        "checksums": _checksum_summary(raw),
         "bytes": binary_bytes,
         "scalars": scalars,
     }

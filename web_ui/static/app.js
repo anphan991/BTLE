@@ -222,6 +222,9 @@ async function runHexInspect(hexStr) {
     const scalars = Object.entries(res.scalars || {})
       .map(([k, v]) => `<div><strong>${esc(k)}:</strong> <span class="mono">${esc(v)}</span></div>`)
       .join("");
+    const checksums = Object.entries(res.checksums || {})
+      .map(([k, v]) => `<div><strong>${esc(k)}:</strong> <span class="mono">${esc(v)}</span></div>`)
+      .join("");
     const byteRows = (res.bytes || [])
       .map(
         (b) => `
@@ -245,6 +248,14 @@ async function runHexInspect(hexStr) {
       <div class="dissect-card">
         <strong>Giải mã số và Timestamp (Little hoặc Big Endian)</strong>
         <div class="kv-grid" style="margin-top:6px;">${scalars || "<div>Cần >= 2 bytes để giải mã Int16/32/Float32.</div>"}</div>
+      </div>
+      <div class="dissect-card">
+        <strong>Checksum và biểu diễn khác</strong>
+        <div class="kv-grid" style="margin-top:6px;">
+          ${checksums}
+          <div><strong>Base64:</strong> <span class="mono">${esc(res.base64)}</span></div>
+          <div><strong>UTF-16LE:</strong> <span class="mono">${esc(res.utf16le || "-")}</span></div>
+        </div>
       </div>
       <div class="dissect-card">
         <strong>Phân tích Byte và Bit (8-bit)</strong>
@@ -1215,6 +1226,12 @@ function renderWidsSnapshot(snap, options = {}) {
   el("wids-kpi-seen").textContent = snap.total_devices_seen ?? 0;
   el("wids-kpi-alerts").textContent = snap.alert_count ?? 0;
 
+  const statsEl = el("wids-alert-stats");
+  if (statsEl) {
+    const byTriage = snap.alert_stats?.by_triage || {};
+    statsEl.textContent = `Mới ${byTriage.NEW ?? 0} / Đã xem ${byTriage.REVIEWED ?? 0} / Ẩn ${byTriage.SUPPRESSED ?? 0}`;
+  }
+
   el("btn-wids-start").classList.toggle("active", Boolean(snap.running));
   el("btn-wids-stop").classList.toggle("active", !snap.running);
 
@@ -1477,13 +1494,16 @@ function renderWidsSnapshot(snap, options = {}) {
 function renderReplaySessionsDropdown(sessions) {
   const sel = el("replay-session-select");
   const download = el("btn-download-capture");
+  const verify = el("btn-verify-capture");
   if (!sessions || sessions.length === 0) {
     sel.innerHTML = "<option value=''>Chưa có phiên ghi .jsonl</option>";
     if (download) download.disabled = true;
+    if (verify) verify.disabled = true;
     updateCaptureSelectionSummary();
     return;
   }
   if (download) download.disabled = false;
+  if (verify) verify.disabled = false;
   sel.innerHTML = sessions
     .map(
       (s) =>
@@ -1868,6 +1888,44 @@ async function init() {
     window.location.href = `/api/wids/sessions/${encodeURIComponent(filename)}`;
   };
 
+  el("btn-verify-capture").onclick = async () => {
+    const filename = el("replay-session-select").value;
+    const box = el("capture-verify-result");
+    if (!filename) {
+      setBanner("wids-banner", "Chưa chọn phiên ghi để xác minh.", true);
+      return;
+    }
+    const btn = el("btn-verify-capture");
+    setBusy(btn, true, "Đang xác minh...");
+    try {
+      const response = await fetch(`/api/wids/sessions/${encodeURIComponent(filename)}/verify`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Không thể xác minh file capture.");
+      const trusted = data.integrity_status === "VERIFIED" || data.integrity_status === "EMPTY";
+      const firstError = (data.errors || [])[0];
+      box.textContent =
+        `${data.integrity_status}: ${data.packet_count} gói, ${data.unique_addresses} MAC, ` +
+        `${data.verified_packets} gói đã xác minh.` +
+        (firstError ? ` Lỗi dòng ${firstError.line}: ${firstError.error}` : "");
+      box.className = trusted ? "sim-result" : "sim-result is-error";
+      setBanner(
+        "wids-banner",
+        trusted
+          ? `File ${filename} toàn vẹn (${data.integrity_status}).`
+          : `File ${filename} KHÔNG toàn vẹn (${data.integrity_status}): ${firstError?.error || "xem chi tiết"}.`,
+        !trusted
+      );
+    } catch (err) {
+      if (box) {
+        box.textContent = err.message;
+        box.className = "sim-result is-error";
+      }
+      setBanner("wids-banner", err.message, true);
+    } finally {
+      setBusy(btn, false);
+    }
+  };
+
   el("replay-session-select").onchange = updateCaptureSelectionSummary;
   el("wids-alert-filter").onchange = () => renderWidsSnapshot(currentWidsSnapshot, { skipHistory: true });
   el("wids-packet-source-filter").onchange = () => renderWidsSnapshot(currentWidsSnapshot, { skipHistory: true });
@@ -1891,24 +1949,48 @@ async function init() {
   renderWidsSnapshot(initial.wids);
 
   const wsProto = window.location.protocol === "https:" ? "wss" : "ws";
-  const wsUrl = `${wsProto}://${window.location.host}/ws/live?token=${encodeURIComponent(websocketToken || "")}`;
-  const ws = new WebSocket(wsUrl);
-  ws.onmessage = (evt) => {
-    const msg = JSON.parse(evt.data);
-    updateHeaderStatus(msg);
-    if (msg.gatt_session) {
-      const wasConn = Boolean(currentGattSession?.connected);
-      const nowConn = Boolean(msg.gatt_session.connected);
-      currentGattSession = msg.gatt_session;
-      renderNotifyStream(msg.gatt_session);
-      if (wasConn !== nowConn) {
-        renderGattTreeFiltered();
+  let wsRetryDelay = 1000;
+
+  const connectLiveSocket = () => {
+    const ws = new WebSocket(
+      `${wsProto}://${window.location.host}/ws/live?token=${encodeURIComponent(websocketToken || "")}`
+    );
+    ws.onopen = () => {
+      wsRetryDelay = 1000;
+    };
+    ws.onmessage = (evt) => {
+      const msg = JSON.parse(evt.data);
+      updateHeaderStatus(msg);
+      if (msg.gatt_session) {
+        const wasConn = Boolean(currentGattSession?.connected);
+        const nowConn = Boolean(msg.gatt_session.connected);
+        currentGattSession = msg.gatt_session;
+        renderNotifyStream(msg.gatt_session);
+        if (wasConn !== nowConn) {
+          renderGattTreeFiltered();
+        }
       }
-    }
-    if (msg.wids) {
-      renderWidsSnapshot(msg.wids);
-    }
+      if (msg.wids) {
+        renderWidsSnapshot(msg.wids);
+      }
+    };
+    ws.onclose = async () => {
+      const delay = wsRetryDelay;
+      wsRetryDelay = Math.min(wsRetryDelay * 2, 15000);
+      try {
+        const status = await fetch("/api/status").then((res) => res.json());
+        if (status.websocket_token) websocketToken = status.websocket_token;
+      } catch (_) {}
+      setTimeout(connectLiveSocket, delay);
+    };
+    ws.onerror = () => {
+      try {
+        ws.close();
+      } catch (_) {}
+    };
   };
+
+  connectLiveSocket();
 }
 
 init().catch((err) => setBanner("scan-banner", `Lỗi khởi tạo: ${err.message}`, true));

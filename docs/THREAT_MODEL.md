@@ -35,7 +35,8 @@ kiểm toán GATT, giám sát Advertisement WIDS-Lite và xuất evidence. Web U
 | T6 | Thiết bị BLE giả mạo hoặc dữ liệu malformed | normalize, timeout, error boundary, phân loại confidence | Không xác thực được danh tính thiết bị chỉ bằng Advertisement |
 | T7 | Finding bị trình bày quá mức | `OBSERVED`, `INFERRED_FROM_PROPERTIES`, confidence và evidence bắt buộc | Cần người đánh giá đối chiếu firmware và threat model thật |
 | T8 | Adapter bị treo hoặc scan kéo dài | timeout cho scan, WIDS, calibration và hardware smoke test | WinRT vẫn phụ thuộc trạng thái Bluetooth của Windows |
-| T9 | WebSocket bị truy cập từ mạng khác | Query token theo session, Origin allowlist, Quickstart bind loopback | Nếu người dùng bind `0.0.0.0`, cần reverse proxy hoặc auth bên ngoài |
+| T9 | WebSocket bị truy cập từ mạng khác | Query token theo session, Origin allowlist theo Host/port, Quickstart bind loopback | Nếu người dùng bind `0.0.0.0`, cần reverse proxy hoặc auth bên ngoài |
+| T10 | Capture hoặc Evidence ZIP bị sửa sau khi ghi | SHA-256 hash chain, `capture-verify`, `capture_verification.json` và `file_hashes` trong manifest | File legacy không có chain chỉ được đánh dấu `LEGACY_UNVERIFIED` |
 
 ## Quy tắc vận hành
 

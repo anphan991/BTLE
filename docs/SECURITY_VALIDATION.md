@@ -7,6 +7,7 @@
 | Unit và regression | schema, normalization, dissector, exporters, WIDS, GATT event log | Đã triển khai |
 | Golden fixture | scan và GATT summary từ fixture cố định | Đã triển khai |
 | API boundary | request size, UUID, target, filename, threshold và write authorization | Đã triển khai |
+| Capture forensics | schema, sequence, SHA-256 chain, file hash trong Evidence ZIP | Đã triển khai |
 | Reproducibility | import fixture, render report, export JSON và Evidence ZIP | Đã triển khai |
 | Security review | rà soát thay đổi cục bộ theo diff | Chạy ở bước chốt |
 | Live adapter | Windows Bluetooth và LightBlue | Cần chạy riêng theo máy |
@@ -26,6 +27,17 @@ Hardware smoke test không chạy trong CI vì phụ thuộc adapter Windows:
 ```powershell
 python scripts\verify_hardware.py --duration 4
 ```
+
+Kiểm tra toàn vẹn capture offline, không cần Bluetooth:
+
+```powershell
+python scripts\real_ble_cli.py capture-verify -i captures\sessions\air_<timestamp>.jsonl
+```
+
+Kết quả `VERIFIED` xác nhận header, thứ tự packet và SHA-256 chain. File legacy
+không có chain được báo `LEGACY_UNVERIFIED`; file bị sửa được báo `FAILED` kèm
+dòng lỗi. Evidence ZIP chứa `capture_verification.json` và `file_hashes` để
+người nhận kiểm tra lại từng file.
 
 ## Phân loại finding
 

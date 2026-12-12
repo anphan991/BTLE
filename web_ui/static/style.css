@@ -263,6 +263,11 @@ body {
   background: rgba(56, 189, 248, 0.08);
   font-size: 11px;
 }
+.sim-result.is-error {
+  border-left-color: var(--red);
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.08);
+}
 
 .quality-strip {
   display: flex;

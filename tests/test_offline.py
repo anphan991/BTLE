@@ -12,6 +12,7 @@ from bleak.backends.scanner import AdvertisementData
 
 from ble_core.adv_dissector import dissect_advertisement
 from ble_core.audit import AuditTrail
+from ble_core.capture_forensics import verify_capture_file
 from ble_core.exporters import format_enum_markdown, format_scan_markdown, format_scan_table
 from ble_core.hex_inspector import inspect_hex_payload
 from ble_core.injection_simulator import build_simulated_advertisement, normalize_simulation_payload
@@ -39,6 +40,7 @@ from web_ui.app import (
     ImportJsonRequest,
     RealBleOrchestrator,
     ReplayRequest,
+    _loopback_origin_allowed,
     _session_export_payload,
     is_allowed_ws_request,
 )
@@ -406,6 +408,185 @@ class OfflineRegressionTests(unittest.TestCase):
                 "REVIEWED",
             )
 
+    def test_capture_forensics_verifies_and_detects_tampering(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sessions_dir = Path(tmp) / "sessions"
+            monitor = RealAirWidsMonitor(
+                whitelist_path=Path(tmp) / "whitelist.json",
+                sessions_dir=sessions_dir,
+            )
+            monitor.start_recording("forensics")
+            monitor.ingest_advertisement(
+                address="F0:00:00:00:00:11",
+                name="Forensic Beacon",
+                rssi=-55,
+                vendor="Lab",
+            )
+            monitor.stop_recording()
+            capture_path = next(sessions_dir.glob("*.jsonl"))
+
+            result = verify_capture_file(capture_path)
+            self.assertEqual(result["integrity_status"], "VERIFIED")
+            self.assertEqual(result["packet_count"], 1)
+            self.assertEqual(result["verified_packets"], 1)
+            self.assertEqual(result["unique_addresses"], 1)
+            self.assertEqual(result["source_counts"], {"live_adapter": 1})
+            self.assertEqual(result["errors"], [])
+            self.assertEqual(len(result["hash_chain_head"]), 64)
+
+            rows = [
+                json.loads(line)
+                for line in capture_path.read_text(encoding="utf-8").splitlines()
+            ]
+            rows[1]["dissected"]["rssi"] = -80
+            capture_path.write_text(
+                "\n".join(
+                    json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+                    for row in rows
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            tampered = verify_capture_file(capture_path)
+            self.assertEqual(tampered["integrity_status"], "FAILED")
+            self.assertTrue(tampered["errors"])
+
+            legacy_path = Path(tmp) / "legacy.jsonl"
+            legacy_path.write_text(
+                json.dumps(
+                    {"ts": 1000.0, "dissected": {"address": "AA:BB:CC:DD:EE:FF"}}
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            legacy = verify_capture_file(legacy_path)
+            self.assertEqual(legacy["integrity_status"], "LEGACY_UNVERIFIED")
+            self.assertEqual(legacy["packet_count"], 1)
+            self.assertIsNone(legacy["hash_chain_head"])
+
+            with self.assertRaises(FileNotFoundError):
+                verify_capture_file(Path(tmp) / "missing.jsonl")
+
+    def test_wids_whitelist_name_impersonation_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor = RealAirWidsMonitor(
+                whitelist_path=Path(tmp) / "whitelist.json",
+                sessions_dir=Path(tmp) / "sessions",
+            )
+            monitor.add_to_whitelist(
+                "AA:BB:CC:DD:EE:01",
+                label="Trusted Keyboard",
+                expected_vendor="Logitech",
+            )
+            alerts = monitor.ingest_advertisement(
+                address="AA:BB:CC:DD:EE:99",
+                name="Trusted Keyboard",
+                rssi=-50,
+                vendor="Unknown",
+            )
+            impersonation = [
+                alert
+                for alert in alerts
+                if alert.rule_id == "WHITELIST_NAME_IMPERSONATION"
+            ]
+            self.assertEqual(len(impersonation), 1)
+            self.assertEqual(
+                impersonation[0].details["expected_address"], "AA:BB:CC:DD:EE:01"
+            )
+            self.assertEqual(impersonation[0].severity, "HIGH")
+
+            trusted_alerts = monitor.ingest_advertisement(
+                address="AA:BB:CC:DD:EE:01",
+                name="Trusted Keyboard",
+                rssi=-50,
+                vendor="Logitech",
+            )
+            self.assertFalse(
+                any(
+                    alert.rule_id == "WHITELIST_NAME_IMPERSONATION"
+                    for alert in trusted_alerts
+                )
+            )
+            stats = monitor.get_alert_statistics()
+            self.assertGreaterEqual(stats["by_rule"]["WHITELIST_NAME_IMPERSONATION"], 1)
+            self.assertEqual(stats["total"], len(monitor.get_snapshot()["alerts"]))
+
+    def test_rpa_handover_requires_bounded_time_gap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor = RealAirWidsMonitor(
+                whitelist_path=Path(tmp) / "whitelist.json",
+                sessions_dir=Path(tmp) / "sessions",
+            )
+            monitor.ingest_advertisement(
+                address="C1:00:00:00:00:01",
+                name="Rotator A",
+                rssi=-50,
+                vendor="Lab",
+                rotates=True,
+                fingerprint_key="shared-profile",
+                timestamp=1000.0,
+            )
+            monitor.ingest_advertisement(
+                address="C2:00:00:00:00:02",
+                name="Rotator B",
+                rssi=-50,
+                vendor="Lab",
+                rotates=True,
+                fingerprint_key="shared-profile",
+                timestamp=1002.0,
+            )
+            group = monitor.get_privacy_groups()[0]
+            self.assertEqual(group["correlation_type"], "LIKELY_SAME_PHYSICAL_DEVICE")
+
+            monitor.reset()
+            monitor.ingest_advertisement(
+                address="C1:00:00:00:00:01",
+                name="Rotator A",
+                rssi=-50,
+                vendor="Lab",
+                rotates=True,
+                fingerprint_key="shared-profile",
+                timestamp=1000.0,
+            )
+            monitor.ingest_advertisement(
+                address="C2:00:00:00:00:02",
+                name="Rotator B",
+                rssi=-50,
+                vendor="Lab",
+                rotates=True,
+                fingerprint_key="shared-profile",
+                timestamp=5000.0,
+            )
+            stale_group = monitor.get_privacy_groups()[0]
+            self.assertEqual(
+                stale_group["correlation_type"], "SAME_ECOSYSTEM_PROFILE"
+            )
+
+    def test_websocket_origin_matches_request_port(self) -> None:
+        self.assertTrue(
+            _loopback_origin_allowed("http://127.0.0.1:8123", "127.0.0.1:8123")
+        )
+        self.assertTrue(
+            _loopback_origin_allowed("http://localhost:8123", "[::1]:8123")
+        )
+        self.assertTrue(
+            _loopback_origin_allowed("http://[::1]:8123", "[::1]:8123")
+        )
+        self.assertFalse(
+            _loopback_origin_allowed("http://127.0.0.1:9999", "127.0.0.1:8123")
+        )
+        self.assertFalse(
+            _loopback_origin_allowed("https://attacker.example", "127.0.0.1:8123")
+        )
+        self.assertFalse(_loopback_origin_allowed(None, "127.0.0.1:8123"))
+
+    def test_hex_inspector_reports_checksums_and_encoding(self) -> None:
+        result = inspect_hex_payload("313233343536373839")
+        self.assertEqual(result["ascii"], "123456789")
+        self.assertEqual(result["base64"], "MTIzNDU2Nzg5")
+        self.assertEqual(result["checksums"]["crc32"], "0xCBF43926")
+        self.assertEqual(result["checksums"]["crc16_ccitt_false"], "0x29B1")
+
     def test_windows_bonded_fallback_is_import_safe(self) -> None:
         original = windows_bonded.WINDOWS_WINRT_AVAILABLE
         windows_bonded.WINDOWS_WINRT_AVAILABLE = False
@@ -463,7 +644,7 @@ class OfflineRegressionTests(unittest.TestCase):
             )
         )
 
-    def test_mcp_server_registers_nine_tools_and_enforces_write_gate(self) -> None:
+    def test_mcp_server_registers_eleven_tools_and_enforces_write_gate(self) -> None:
         tools = {tool.name for tool in asyncio.run(mcp.list_tools())}
         self.assertEqual(
             tools,
@@ -477,6 +658,8 @@ class OfflineRegressionTests(unittest.TestCase):
                 "ble_air_wids_sweep",
                 "ble_compare_snapshots",
                 "ble_windows_bonded_audit",
+                "ble_verify_capture",
+                "ble_hex_inspect",
             },
         )
         with self.assertRaises(PermissionError):

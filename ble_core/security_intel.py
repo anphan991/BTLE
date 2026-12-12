@@ -6,6 +6,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 SNAPSHOTS_DIR = Path(__file__).resolve().parent.parent / "data" / "snapshots"
 
@@ -261,7 +262,12 @@ def save_gatt_snapshot(report: dict[str, Any], label: str = "") -> dict[str, Any
     SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now()
     safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in (label or report.get("name", "target")))[:32]
-    snap_id = f"{ts.strftime('%Y%m%d_%H%M%S')}_{safe_name}".strip("_")
+    base_id = f"{ts.strftime('%Y%m%d_%H%M%S_%f')}_{safe_name}".strip("_")
+    snap_id = base_id
+    for _ in range(5):
+        if not (SNAPSHOTS_DIR / f"{snap_id}.json").exists():
+            break
+        snap_id = f"{base_id}_{uuid4().hex[:6]}"
     payload = {
         "snapshot_id": snap_id,
         "label": label or f"{report.get('name', 'Target')} ({ts.strftime('%H:%M:%S')})",

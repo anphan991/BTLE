@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 from pathlib import Path
 import sys
 from typing import Any
@@ -12,6 +13,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from ble_core.capture_forensics import verify_capture_file  # noqa: E402
 from ble_core.exporters import (  # noqa: E402
     format_enum_markdown,
     format_enum_table,
@@ -20,8 +22,9 @@ from ble_core.exporters import (  # noqa: E402
     format_scan_table,
     save_text_output,
 )
-from ble_core.schema import with_document_metadata  # noqa: E402
+from ble_core.schema import normalize_scan_payload, with_document_metadata  # noqa: E402
 from ble_core.validation import bounded_duration  # noqa: E402
+from ble_core.version import __version__  # noqa: E402
 from blue_team_wids.real_air_wids import RealAirWidsMonitor  # noqa: E402
 from red_team.real_ble_auditor import (  # noqa: E402
     BluetoothUnavailableError,
@@ -53,6 +56,61 @@ def _emit_formatted(
     if output_path:
         saved = save_text_output(rendered, output_path)
         print(f"\n[SAVED] Exported {fmt} output to {saved}")
+
+
+def cmd_dissect(input_path: str, fmt: str, output_path: str | None) -> None:
+    """Re-dissect an offline scan JSON file without touching Bluetooth hardware."""
+    path = Path(input_path)
+    if not path.exists() or not path.is_file():
+        raise FileNotFoundError(f"Không tìm thấy file scan '{input_path}'.")
+    if path.stat().st_size > 2_000_000:
+        raise ValueError("File scan vượt quá giới hạn 2 MB.")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("File scan phải chứa một object JSON.")
+    normalized = normalize_scan_payload(payload, source="import")
+    devices = normalized["devices"]
+    _emit_formatted(
+        normalized,
+        fmt=fmt,
+        table_text=format_scan_table(devices),
+        markdown_text=format_scan_markdown(devices),
+        output_path=output_path,
+    )
+
+
+def cmd_capture_verify(input_path: str, fmt: str, output_path: str | None) -> bool:
+    """Verify hash-chain integrity of an offline .jsonl capture."""
+    result = verify_capture_file(input_path)
+    table_text = (
+        f"Capture      : {result['filename']} ({result['size_bytes']} bytes)\n"
+        f"Format       : {result['capture_format']}\n"
+        f"Integrity    : {result['integrity_status']}\n"
+        f"Packets      : {result['packet_count']} ({result['verified_packets']} verified)\n"
+        f"Unique MACs  : {result['unique_addresses']}\n"
+        f"Sources      : {result['source_counts'] or '-'}\n"
+        f"SHA-256 head : {result['hash_chain_head'] or '-'}\n"
+        f"Errors       : {len(result['errors'])}"
+    )
+    md_text = (
+        f"# BLE Capture Verification\n\n"
+        f"- **File:** `{result['filename']}`\n"
+        f"- **Format:** `{result['capture_format']}`\n"
+        f"- **Integrity:** `{result['integrity_status']}`\n"
+        f"- **Packets:** {result['packet_count']} ({result['verified_packets']} verified)\n"
+        f"- **Unique MACs:** {result['unique_addresses']}\n"
+        f"- **SHA-256 chain head:** `{result['hash_chain_head'] or '-'}`\n"
+    )
+    _emit_formatted(
+        with_document_metadata(
+            result, document_type="capture_verification", source="offline"
+        ),
+        fmt=fmt,
+        table_text=table_text,
+        markdown_text=md_text,
+        output_path=output_path,
+    )
+    return result["integrity_status"] in {"VERIFIED", "EMPTY"}
 
 
 async def cmd_scan(
@@ -234,9 +292,26 @@ def _add_format_args(p: argparse.ArgumentParser) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="BTLE Security Auditor CLI (Scan, Enum, Read, Write, Air WIDS)"
+        description="BTLE Security Auditor CLI (Scan, Dissect, Enum, Read, Write, Air WIDS)"
+    )
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"BTLE Security Auditor {__version__}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_dissect = sub.add_parser(
+        "dissect", help="Offline - re-dissect a saved scan JSON file"
+    )
+    p_dissect.add_argument("-i", "--input", required=True, help="Path to scan JSON file")
+    _add_format_args(p_dissect)
+
+    p_verify = sub.add_parser(
+        "capture-verify", help="Offline - verify a .jsonl capture hash chain"
+    )
+    p_verify.add_argument("-i", "--input", required=True, help="Path to .jsonl capture")
+    _add_format_args(p_verify)
 
     p_scan = sub.add_parser("scan", help="Scan - dissect nearby BLE advertisements")
     p_scan.add_argument("--duration", type=float, default=4.0)
@@ -280,7 +355,12 @@ def main() -> None:
 
     args = parser.parse_args()
     try:
-        if args.command == "scan":
+        if args.command == "dissect":
+            cmd_dissect(args.input, args.format, args.output)
+        elif args.command == "capture-verify":
+            if not cmd_capture_verify(args.input, args.format, args.output):
+                sys.exit(4)
+        elif args.command == "scan":
             asyncio.run(
                 cmd_scan(args.duration, args.verbose, args.mode, args.format, args.output)
             )
