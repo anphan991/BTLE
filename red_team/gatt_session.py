@@ -21,7 +21,7 @@ from ble_core.security_intel import (
     compare_gatt_snapshots,
     compute_security_grade,
 )
-from ble_core.validation import validate_payload_size, validate_uuid
+from ble_core.validation import validate_payload_size, validate_target, validate_uuid
 from red_team.real_ble_auditor import (
     BluetoothUnavailableError,
     build_winrt_client_kwargs,
@@ -111,7 +111,8 @@ class GattSessionManager:
         *,
         read_chars: bool = True,
         keep_connected: bool = True,
-        timeout_s: float = 8.0,
+        uncached: bool = False,
+        timeout_s: float = 12.0,
         ble_device: BLEDevice | None = None,
         adv_info: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
@@ -146,7 +147,7 @@ class GattSessionManager:
             )
 
             target: BLEDevice | str = ble_device if ble_device is not None else address
-            winrt_opts = build_winrt_client_kwargs(adv_info)
+            winrt_opts = build_winrt_client_kwargs(adv_info, uncached=uncached)
             client = BleakClient(
                 target,
                 timeout=timeout_s,
@@ -176,6 +177,26 @@ class GattSessionManager:
                 if adv_info:
                     report["adv_dissection"] = adv_info
                     report["security_grade"] = compute_security_grade(report)
+                if keep_connected and (not self.connected or not client.is_connected):
+                    await self._disconnect_unlocked()
+                    reconnected = BleakClient(
+                        target,
+                        timeout=min(timeout_s, 6.0),
+                        disconnected_callback=self._on_disconnect,
+                        winrt=winrt_opts,
+                    )
+                    try:
+                        await asyncio.wait_for(
+                            reconnected.connect(), timeout=min(timeout_s, 6.0)
+                        )
+                        self._client = reconnected
+                        self.connected = bool(reconnected.is_connected)
+                        self.mtu_size = getattr(reconnected, "mtu_size", self.mtu_size)
+                        if self.connected:
+                            self._record_event("connect", status="RECONNECTED_AFTER_AUDIT")
+                    except Exception:
+                        await self._disconnect_unlocked()
+
                 report["connected"] = self.connected and keep_connected
                 self.last_report = report
                 self._record_event(
@@ -216,10 +237,16 @@ class GattSessionManager:
                     rssi_note = ""
                     if adv_info and adv_info.get("rssi") is not None:
                         rssi_note = f" (RSSI={adv_info['rssi']} dBm)"
+                    if uncached:
+                        raise RuntimeError(
+                            f"Quá hạn làm mới dịch vụ (UNCACHED) tới {address}{rssi_note}. "
+                            "Thường do Windows đang kẹt bản ghi cache/ghép đôi cũ (half-paired) khiến thiết bị đóng phiên ngay. "
+                            "Hãy gỡ thiết bị trong Windows Settings -> Bluetooth (Remove device), quên tên laptop trên điện thoại rồi thử lại, hoặc bỏ tích Làm mới dịch vụ."
+                        ) from exc
                     raise RuntimeError(
                         f"Hết thời gian kết nối tới {address}{rssi_note}. "
-                        "Nguyên nhân thường gặp: tín hiệu yếu/ở xa (< -70 dBm), thiết bị vừa đổi MAC ngẫu nhiên (RPA), "
-                        "hoặc từ chối bắt tay GATT. Hãy đặt thiết bị sát laptop (RSSI >= -65 dBm) và quét lại."
+                        "Nếu đây là điện thoại chỉ bật Bluetooth (MAC xoay vòng RPA) thì chỉ phát quảng bá chứ chưa mở GATT Server; "
+                        "hãy mở app nRF Connect / LightBlue (Advertiser + GATT Server) hoặc dùng ESP32, hoặc nếu thiết bị vừa đổi MAC hãy bấm Quét lại rồi kết nối ngay."
                     ) from exc
                 raise RuntimeError(
                     f"Không kết nối hoặc đọc GATT được từ {address}: {err_str}"
@@ -232,6 +259,51 @@ class GattSessionManager:
                 "Chưa có kết nối GATT đang mở hoặc thiết bị đã tự ngắt kết nối. Hãy bấm Inspect lại."
             )
         return self._client
+
+    async def _ensure_connected_unlocked(
+        self,
+        *,
+        target_address: str | None = None,
+        ble_device: BLEDevice | None = None,
+        adv_info: dict[str, Any] | None = None,
+        timeout_s: float = 8.0,
+    ) -> BleakClient:
+        if self._client is not None and self._client.is_connected:
+            return self._client
+        addr = (target_address or self.address or "").strip()
+        if not addr:
+            self.connected = False
+            raise RuntimeError(
+                "Chưa có kết nối GATT đang mở hoặc thiết bị đã tự ngắt kết nối. Hãy bấm GATT audit lại."
+            )
+        await self._disconnect_unlocked()
+        used_adv = adv_info or self._last_adv_info
+        target: BLEDevice | str = ble_device if ble_device is not None else addr
+        winrt_opts = build_winrt_client_kwargs(used_adv)
+        client = BleakClient(
+            target,
+            timeout=timeout_s,
+            disconnected_callback=self._on_disconnect,
+            winrt=winrt_opts,
+        )
+        try:
+            await asyncio.wait_for(client.connect(), timeout=timeout_s)
+        except Exception as exc:
+            await self._disconnect_unlocked()
+            raise RuntimeError(
+                f"Không tự kết nối lại được tới {addr}: {format_bleak_error(exc)}"
+            ) from exc
+        if not client.is_connected:
+            await self._disconnect_unlocked()
+            raise RuntimeError(f"Không giữ được kết nối GATT tới {addr}.")
+        self._client = client
+        self.connected = True
+        self.address = addr
+        if not self.name:
+            self.name = client.name or (used_adv.get("name") if used_adv else None) or addr
+        self.mtu_size = getattr(client, "mtu_size", self.mtu_size)
+        self._record_event("connect", status="RECONNECTED_ON_DEMAND")
+        return client
 
     def _update_cached_char(
         self, char_uuid: str, *, read_status: str, decoded: dict[str, Any] | None = None
@@ -247,11 +319,22 @@ class GattSessionManager:
                         ch["preview"] = decoded["preview"]
                         ch["decoded"] = decoded
 
-    async def read_characteristic(self, char_uuid: str) -> dict[str, Any]:
-        """Re-read a single characteristic on the live connected BLE device."""
+    async def read_characteristic(
+        self,
+        char_uuid: str,
+        *,
+        target_address: str | None = None,
+        ble_device: BLEDevice | None = None,
+        adv_info: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Re-read a single characteristic, reconnecting on demand if the idle link closed."""
         char_uuid = validate_uuid(char_uuid)
         async with self._lock:
-            client = self._require_connected_client()
+            client = await self._ensure_connected_unlocked(
+                target_address=target_address,
+                ble_device=ble_device,
+                adv_info=adv_info,
+            )
             try:
                 raw = await asyncio.wait_for(
                     client.read_gatt_char(char_uuid), timeout=3.0
@@ -285,12 +368,19 @@ class GattSessionManager:
         payload: bytes,
         *,
         response: bool = True,
+        target_address: str | None = None,
+        ble_device: BLEDevice | None = None,
+        adv_info: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Write explicit payload bytes to a characteristic on the active connected target."""
+        """Write explicit payload bytes to a characteristic, reconnecting on demand if needed."""
         char_uuid = validate_uuid(char_uuid)
         payload = validate_payload_size(payload)
         async with self._lock:
-            client = self._require_connected_client()
+            client = await self._ensure_connected_unlocked(
+                target_address=target_address,
+                ble_device=ble_device,
+                adv_info=adv_info,
+            )
             try:
                 await asyncio.wait_for(
                     client.write_gatt_char(char_uuid, payload, response=response),
@@ -456,18 +546,29 @@ class GattSessionManager:
             }
 
     async def probe_read_rate_limit(
-        self, char_uuid: str, count: int = 15
+        self,
+        char_uuid: str,
+        count: int = 15,
+        *,
+        target_address: str | None = None,
+        ble_device: BLEDevice | None = None,
+        adv_info: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send controlled consecutive GATT reads to measure device latency and rate-limit posture."""
         char_uuid = validate_uuid(char_uuid)
         async with self._lock:
-            client = self._require_connected_client()
-            total = max(5, min(int(count), 25))
+            client = await self._ensure_connected_unlocked(
+                target_address=target_address,
+                ble_device=ble_device,
+                adv_info=adv_info,
+            )
+            total = max(5, min(int(count), 50))
             latencies_ms: list[float] = []
             succeeded = 0
             failed = 0
             errors: list[str] = []
             dropped = False
+            started = time.perf_counter()
 
             for _ in range(total):
                 if not client.is_connected:
@@ -487,6 +588,7 @@ class GattSessionManager:
                         dropped = True
                         break
 
+            elapsed_s = round(max(0.001, time.perf_counter() - started), 3)
             avg_ms = (
                 round(sum(latencies_ms) / len(latencies_ms), 2)
                 if latencies_ms
@@ -499,14 +601,19 @@ class GattSessionManager:
             else:
                 posture = "NO_RATE_LIMIT_OBSERVED (Chấp nhận 100% lệnh đọc liên tiếp)"
 
+            attempts = succeeded + failed
             result = {
+                "mode": "read_flood",
                 "address": self.address,
+                "name": self.name or self.address,
                 "uuid": char_uuid,
                 "label": resolve_uuid_label(char_uuid),
-                "attempts": succeeded + failed,
+                "attempts": attempts,
                 "succeeded": succeeded,
                 "failed": failed,
                 "dropped": dropped,
+                "elapsed_s": elapsed_s,
+                "rps": round(attempts / elapsed_s, 1),
                 "min_ms": min(latencies_ms) if latencies_ms else None,
                 "avg_ms": avg_ms,
                 "max_ms": max(latencies_ms) if latencies_ms else None,
@@ -522,6 +629,216 @@ class GattSessionManager:
                     "succeeded": succeeded,
                     "failed": failed,
                     "dropped": dropped,
+                },
+            )
+            return result
+
+    async def probe_write_burst(
+        self,
+        char_uuid: str,
+        payload: bytes,
+        *,
+        count: int = 20,
+        response: bool = False,
+        authorized: bool = False,
+        target_address: str | None = None,
+        ble_device: BLEDevice | None = None,
+        adv_info: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Send controlled GATT write bursts to test peripheral rate-limit and stability."""
+        if not authorized:
+            raise PermissionError("Write Burst bị chặn. Cần xác nhận phạm vi trước khi chạy.")
+        char_uuid = validate_uuid(char_uuid)
+        payload = validate_payload_size(payload)
+        async with self._lock:
+            client = await self._ensure_connected_unlocked(
+                target_address=target_address,
+                ble_device=ble_device,
+                adv_info=adv_info,
+            )
+            total = max(5, min(int(count), 50))
+            latencies_ms: list[float] = []
+            succeeded = 0
+            failed = 0
+            errors: list[str] = []
+            dropped = False
+            started = time.perf_counter()
+
+            for _ in range(total):
+                if not client.is_connected:
+                    dropped = True
+                    break
+                t0 = time.perf_counter()
+                try:
+                    await asyncio.wait_for(
+                        client.write_gatt_char(char_uuid, payload, response=response),
+                        timeout=2.0,
+                    )
+                    succeeded += 1
+                    latencies_ms.append(round((time.perf_counter() - t0) * 1000.0, 2))
+                except Exception as exc:
+                    failed += 1
+                    errors.append(format_bleak_error(exc))
+                    if not client.is_connected:
+                        dropped = True
+                        break
+
+            elapsed_s = round(max(0.001, time.perf_counter() - started), 3)
+            avg_ms = (
+                round(sum(latencies_ms) / len(latencies_ms), 2)
+                if latencies_ms
+                else 0.0
+            )
+            if dropped:
+                posture = "CONNECTION_DROPPED (Thiết bị ngắt kết nối hoặc treo khi nhận chùm lệnh Write)"
+            elif failed > 0:
+                posture = f"THROTTLED_OR_ERRORS ({failed}/{total} lệnh Write bị từ chối)"
+            else:
+                posture = "NO_RATE_LIMIT_OBSERVED (Chấp nhận 100% chùm lệnh Write liên tiếp)"
+
+            attempts = succeeded + failed
+            result = {
+                "mode": "write_flood",
+                "address": self.address,
+                "name": self.name or self.address,
+                "uuid": char_uuid,
+                "label": resolve_uuid_label(char_uuid),
+                "attempts": attempts,
+                "succeeded": succeeded,
+                "failed": failed,
+                "dropped": dropped,
+                "elapsed_s": elapsed_s,
+                "rps": round(attempts / elapsed_s, 1),
+                "min_ms": min(latencies_ms) if latencies_ms else None,
+                "avg_ms": avg_ms,
+                "max_ms": max(latencies_ms) if latencies_ms else None,
+                "posture": posture,
+                "errors": list(dict.fromkeys(errors))[:5],
+            }
+            self._record_event(
+                "write_flood_probe",
+                status=posture.split(" ", 1)[0],
+                char_uuid=char_uuid,
+                payload=payload,
+                details={
+                    "attempts": attempts,
+                    "succeeded": succeeded,
+                    "failed": failed,
+                    "dropped": dropped,
+                    "response": response,
+                },
+            )
+            return result
+
+    async def probe_connection_flood(
+        self,
+        address: str,
+        *,
+        cycles: int = 8,
+        timeout_s: float = 3.5,
+        interval_ms: float = 0.0,
+        authorized: bool = False,
+        ble_device: BLEDevice | None = None,
+        adv_info: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Perform bounded repeated connect-disconnect cycles against an authorized lab target."""
+        if not authorized:
+            raise PermissionError("Connection Flood probe bị chặn. Cần xác nhận phạm vi kiểm tra.")
+        address = validate_target(address)
+        if adv_info and (adv_info.get("raw_adv") or {}).get("is_connectable") is False:
+            raise RuntimeError(
+                f"Thiết bị {address} là Beacon không hỗ trợ kết nối GATT."
+            )
+
+        total_cycles = max(3, min(int(cycles), 25))
+        step_sleep_s = max(0.0, min(float(interval_ms), 500.0)) / 1000.0
+        target_name = str((adv_info or {}).get("name") or self.name or address)
+
+        async with self._lock:
+            await self._disconnect_unlocked()
+            winrt_opts = build_winrt_client_kwargs(adv_info or self._last_adv_info)
+            target: BLEDevice | str = ble_device if ble_device is not None else address
+
+            latencies_ms: list[float] = []
+            succeeded = 0
+            failed = 0
+            timeouts = 0
+            errors: list[str] = []
+            started = time.perf_counter()
+
+            for idx in range(total_cycles):
+                client = BleakClient(target, timeout=timeout_s, winrt=winrt_opts)
+                t0 = time.perf_counter()
+                try:
+                    await asyncio.wait_for(client.connect(), timeout=timeout_s)
+                    succeeded += 1
+                    latencies_ms.append(round((time.perf_counter() - t0) * 1000.0, 2))
+                except TimeoutError as exc:
+                    timeouts += 1
+                    failed += 1
+                    errors.append(f"Timeout ({format_bleak_error(exc)})")
+                except BleakBluetoothNotAvailableError as exc:
+                    raise BluetoothUnavailableError(
+                        "Bluetooth trên Windows đang tắt hoặc chưa sẵn sàng."
+                    ) from exc
+                except Exception as exc:
+                    failed += 1
+                    errors.append(format_bleak_error(exc))
+                finally:
+                    try:
+                        if client.is_connected:
+                            await asyncio.wait_for(client.disconnect(), timeout=2.0)
+                    except Exception:
+                        pass
+                if step_sleep_s > 0 and idx + 1 < total_cycles:
+                    await asyncio.sleep(step_sleep_s)
+
+            elapsed_s = round(max(0.001, time.perf_counter() - started), 3)
+            target_unresponsive = (timeouts > 0 and failed >= 2) or failed >= max(
+                2, total_cycles // 2
+            )
+            if target_unresponsive:
+                posture = "TARGET_UNRESPONSIVE_OR_DROPPED (Thiết bị ngừng phản hồi hoặc rớt kết nối khi bị Connection Flooding)"
+            elif failed > 0:
+                posture = f"CONNECTION_THROTTLED ({failed}/{total_cycles} lần kết nối thất bại)"
+            else:
+                posture = "ACCEPTS_REPEATED_CONNECTIONS (Chấp nhận 100% chu kỳ kết nối dồn dập)"
+
+            avg_ms = (
+                round(sum(latencies_ms) / len(latencies_ms), 2)
+                if latencies_ms
+                else 0.0
+            )
+            result = {
+                "mode": "connection_flood",
+                "address": address,
+                "name": target_name,
+                "uuid": None,
+                "label": "Connection Request Flooding",
+                "attempts": total_cycles,
+                "succeeded": succeeded,
+                "failed": failed,
+                "timeouts": timeouts,
+                "dropped": target_unresponsive,
+                "elapsed_s": elapsed_s,
+                "rps": round(total_cycles / elapsed_s, 1),
+                "min_ms": min(latencies_ms) if latencies_ms else None,
+                "avg_ms": avg_ms,
+                "max_ms": max(latencies_ms) if latencies_ms else None,
+                "posture": posture,
+                "errors": list(dict.fromkeys(errors))[:5],
+            }
+            self.address = address
+            self.name = target_name
+            self._record_event(
+                "connection_flood_probe",
+                status=posture.split(" ", 1)[0],
+                details={
+                    "attempts": total_cycles,
+                    "succeeded": succeeded,
+                    "failed": failed,
+                    "timeouts": timeouts,
+                    "dropped": target_unresponsive,
                 },
             )
             return result

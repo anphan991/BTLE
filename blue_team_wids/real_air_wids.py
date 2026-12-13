@@ -106,6 +106,7 @@ class RealAirWidsMonitor:
         self.enforce_baseline = False
 
         self._adv_timestamps: deque[tuple[float, str]] = deque(maxlen=MAX_REPLAY_EVENTS)
+        self._gatt_dos_timestamps: deque[tuple[float, str]] = deque(maxlen=MAX_REPLAY_EVENTS)
         self._per_mac_window: dict[str, deque[float]] = defaultdict(
             lambda: deque(maxlen=MAX_REPLAY_EVENTS)
         )
@@ -222,6 +223,7 @@ class RealAirWidsMonitor:
     def reset(self) -> None:
         """Clear collected metrics, devices, presence history, and alerts (keeps whitelist)."""
         self._adv_timestamps.clear()
+        self._gatt_dos_timestamps.clear()
         self._per_mac_window.clear()
         self._name_macs.clear()
         self._devices.clear()
@@ -509,6 +511,8 @@ class RealAirWidsMonitor:
         cutoff = now - self.config.window_seconds
         while self._adv_timestamps and self._adv_timestamps[0][0] < cutoff:
             self._adv_timestamps.popleft()
+        while self._gatt_dos_timestamps and self._gatt_dos_timestamps[0][0] < cutoff:
+            self._gatt_dos_timestamps.popleft()
 
         stale_macs: list[str] = []
         for mac, dq in self._per_mac_window.items():
@@ -672,6 +676,25 @@ class RealAirWidsMonitor:
             packet_ts = start_ts + (index * float(interval_ms) / 1000.0)
             all_alerts.extend(self.ingest_dissected(dissected, timestamp=packet_ts))
 
+        if scenario == "dos":
+            attempts = max(int(count), 10)
+            succeeded = max(1, attempts // 2)
+            failed = max(2, attempts - succeeded)
+            all_alerts.extend(
+                self.ingest_host_dos_telemetry(
+                    event_type="connection_flood",
+                    address=address,
+                    name=name,
+                    attempts=attempts,
+                    succeeded=succeeded,
+                    failed=failed,
+                    dropped=True,
+                    window_duration_s=max(0.5, attempts * max(float(interval_ms), 20.0) / 1000.0),
+                    simulation_only=True,
+                    timestamp=time.time(),
+                )
+            )
+
         return {
             "mode": "LAB_SIMULATION",
             "simulation_only": True,
@@ -683,6 +706,113 @@ class RealAirWidsMonitor:
             "alerts": [alert.to_dict() for alert in all_alerts[-MAX_WIDS_ALERTS:]],
             "wids": self.get_snapshot(),
         }
+
+    def ingest_host_dos_telemetry(
+        self,
+        *,
+        event_type: str,
+        address: str,
+        name: str = "",
+        attempts: int,
+        succeeded: int,
+        failed: int,
+        dropped: bool = False,
+        window_duration_s: float = 1.0,
+        char_uuid: str | None = None,
+        simulation_only: bool = False,
+        timestamp: float | None = None,
+    ) -> list[RealAirAlert]:
+        """Record active host-side connection or GATT burst activity and raise IDS alerts."""
+        now = time.time() if timestamp is None else float(timestamp)
+        self._prune(now)
+        display_name = (name or "").strip() or address
+        bounded_attempts = max(1, min(int(attempts), 100))
+        spread_s = min(max(0.05, float(window_duration_s)), max(self.config.window_seconds - 0.1, 0.5))
+        step_s = spread_s / max(1, bounded_attempts)
+        for i in range(bounded_attempts):
+            self._gatt_dos_timestamps.append((now - spread_s + ((i + 1) * step_s), address))
+
+        if event_type == "connection_flood":
+            rule_id = "GATT_CONNECTION_FLOOD_DOS"
+            severity = "CRITICAL" if (dropped or failed >= max(2, bounded_attempts // 2)) else "HIGH"
+            drop_note = " - thiết bị ngắt kết nối/ngừng phản hồi" if dropped else ""
+            msg = (
+                f"Cảnh báo IDS Connection Flooding tới {display_name} ({address}): "
+                f"{bounded_attempts} yêu cầu kết nối dồn dập (thành công {succeeded}, lỗi {failed}){drop_note}"
+            )
+        elif event_type == "write_flood":
+            rule_id = "GATT_WRITE_FLOOD_DOS"
+            severity = "CRITICAL" if dropped else "HIGH"
+            drop_note = " - thiết bị bị rớt kết nối" if dropped else ""
+            msg = (
+                f"Cảnh báo IDS Write Burst DoS trên {display_name} ({address}): "
+                f"{bounded_attempts} lệnh Write dồn dập (thành công {succeeded}, lỗi {failed}){drop_note}"
+            )
+        else:
+            if not dropped and bounded_attempts < 15:
+                return []
+            rule_id = "GATT_READ_FLOOD_DOS"
+            severity = "HIGH" if dropped else "MEDIUM"
+            drop_note = " - thiết bị bị rớt kết nối" if dropped else ""
+            msg = (
+                f"Cảnh báo IDS Read Rate Spike trên {display_name} ({address}): "
+                f"{bounded_attempts} lệnh Read liên tiếp{drop_note}"
+            )
+
+        self._total_packets += 1
+        packet_id = self._total_packets
+        synthetic_dissected = {
+            "address": address,
+            "name": display_name,
+            "rssi": -45,
+            "vendor": "Lab Simulator" if simulation_only else "Host GATT Probe",
+            "tx_power": None,
+            "address_info": {"address_type": "HOST_PROBE", "rotates": False},
+            "raw_adv": {"adv_type": f"DOS_TELEMETRY_{event_type.upper()}", "raw_sections": []},
+            "ecosystem": {
+                "is_tracker": False,
+                "has_hid": False,
+                "has_ota": False,
+                "category": "DoS / IDS Telemetry",
+                "frames": [rule_id],
+                "risk_tags": ["DOS_FLOOD_TEST"],
+            },
+            "capture_source": "lab_dos_simulator" if simulation_only else "host_gatt_probe",
+            "simulation_only": simulation_only,
+        }
+        self._packet_history.append(
+            {
+                "packet_id": packet_id,
+                "timestamp": now,
+                "source": "simulation" if simulation_only else "live",
+                "capture_source": synthetic_dissected["capture_source"],
+                "simulation_only": simulation_only,
+                "alert_rule_ids": [rule_id],
+                "dissected": bound_dissected(synthetic_dissected),
+            }
+        )
+
+        # Trigger immediate IDS feedback for distinct DoS test runs while updating alert stats.
+        alert = self._fire_alert(
+            now,
+            f"DOS:{rule_id}:{address}:{packet_id}",
+            rule_id,
+            severity,
+            msg,
+            {
+                "address": address,
+                "name": display_name,
+                "event_type": event_type,
+                "attempts": bounded_attempts,
+                "succeeded": succeeded,
+                "failed": failed,
+                "dropped": dropped,
+                "characteristic_uuid": char_uuid,
+                "packet_id": packet_id,
+                "simulation_only": simulation_only,
+            },
+        )
+        return [alert] if alert else []
 
     def ingest_dissected(
         self,
@@ -1266,6 +1396,7 @@ class RealAirWidsMonitor:
         self._prune(ts)
         win = max(self.config.window_seconds, 0.1)
         adv_pps = round(len(self._adv_timestamps) / win, 2)
+        att_pps = round(len(self._gatt_dos_timestamps) / win, 2)
         recent_devices = sorted(
             self._devices.values(),
             key=lambda d: (d["last_seen"], d["rssi"]),
@@ -1288,6 +1419,7 @@ class RealAirWidsMonitor:
             "replay_mode": self.replay_mode,
             "last_error": self.last_error,
             "adv_pps": adv_pps,
+            "att_pps": att_pps,
             "unique_macs_window": len(self._per_mac_window),
             "total_devices_seen": len(self._devices),
             "total_packets": self._total_packets,

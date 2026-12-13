@@ -87,9 +87,25 @@ EXPLAINER_TOPICS: dict[str, dict[str, str]] = {
         "title": "Hệ thống Chấm điểm Bảo mật (Grade A-F)",
         "summary": (
             "Chấm từ 100 điểm trừ dần theo mức độ nghiêm trọng: đọc cleartext nhạy cảm (-28), cổng OTA/DFU mở (-22), "
-            "ghi không xác thực (-18), dịch vụ HID (-12), lộ metadata phần cứng (-6), dùng MAC tĩnh (-8)."
+            "ghi không xác thực (-18), cấu hình mặc định (-14), dịch vụ HID (-12), lộ metadata phần cứng (-4), dùng MAC tĩnh (-8)."
         ),
         "security_note": "A (>=90): Rất tốt | B (75-89): Khá | C (60-74): Trung bình | D (40-59): Yếu | F (<40): Nguy hiểm.",
+    },
+    "default_settings": {
+        "title": "Rà soát Cấu hình mặc định (Default Settings)",
+        "summary": (
+            "Kiểm tra xem thiết bị có giữ nguyên tên mặc định của chip/module, để mật khẩu/PIN yếu (1234, 0000, admin) "
+            "hoặc mở quyền Write tự do trên các dịch vụ cấu hình chuẩn (DFU/OTA, UART NUS, 0xFFF0, 0xFFE0)."
+        ),
+        "security_note": "Cấu hình gốc chưa thay đổi cho phép kẻ tấn công dò nhanh mật khẩu hoặc gửi lệnh ghi cấu hình khi chưa ghép đôi.",
+    },
+    "dos_flood": {
+        "title": "Kiểm thử từ chối dịch vụ (Connection Flooding và GATT Burst)",
+        "summary": (
+            "Gửi liên tiếp các yêu cầu kết nối (Connection Request) hoặc chùm lệnh GATT Write/Read tần suất cao "
+            "trong phạm vi cho phép để đo độ ổn định, tình trạng treo hoặc ngắt kết nối và kích hoạt cảnh báo IDS."
+        ),
+        "security_note": "Thiết bị IoT giới hạn 1 kết nối đồng thời dễ bị chiếm dụng khe kết nối hoặc treo ngăn xếp BLE nếu thiếu cơ chế giới hạn tần suất.",
     },
     "badble_hid": {
         "title": "Watchdog BadBLE (HID over GATT 0x1812) và Open OTA",
@@ -133,6 +149,12 @@ def get_protocol_explanation(topic: str) -> dict[str, str]:
 
 def get_vendor_remediation(vendor_or_name: str, finding_id: str) -> dict[str, str]:
     """Return platform-specific remediation advice and code snippet based on vendor/target."""
+    if "DEFAULT-SETTINGS" in finding_id:
+        return {
+            "platform": "Firmware Release Hardening (Cấu hình mặc định)",
+            "snippet": "Disable DFU/UART in Prod + Rotate Default PIN/Name + LE Secure Connections",
+            "advice_vi": "Đổi tên thiết bị và PIN/mật khẩu gốc, tắt hoặc yêu cầu ghép đôi MITM cho DFU/OTA/UART (0xFFE0/0xFFF0) trước khi xuất xưởng.",
+        }
     low = (vendor_or_name or "").lower()
     if "espressif" in low or "esp32" in low:
         return {
@@ -184,6 +206,7 @@ def compute_security_grade(
 
     sensitive_reads = sum(1 for f in findings if f.get("finding_id") == "REAL-GATT-SENSITIVE-READ")
     ota_exposures = sum(1 for f in findings if f.get("finding_id") == "REAL-GATT-OTA-SURFACE")
+    default_settings = sum(1 for f in findings if f.get("finding_id") == "REAL-GATT-DEFAULT-SETTINGS")
     hid_exposures = sum(1 for f in findings if f.get("finding_id") == "REAL-GATT-HID-SURFACE")
     writable_surfaces = [f for f in findings if f.get("finding_id") == "REAL-GATT-WRITABLE-SURFACE"]
     fingerprint_reads = sum(1 for f in findings if f.get("finding_id") == "REAL-GATT-DEVICE-FINGERPRINT")
@@ -198,6 +221,11 @@ def compute_security_grade(
         pen = min(44, ota_exposures * 22)
         score -= pen
         breakdown.append({"reason": f"Mở cổng dịch vụ cập nhật Firmware OTA/DFU ({ota_exposures})", "delta": -pen})
+
+    if default_settings:
+        pen = min(28, default_settings * 14)
+        score -= pen
+        breakdown.append({"reason": f"Cấu hình mặc định hoặc dịch vụ gốc mở Write ({default_settings})", "delta": -pen})
 
     confirmed_writes = sum(
         1 for f in writable_surfaces if str(f.get("characteristic_uuid", "")).lower() in verified_writes

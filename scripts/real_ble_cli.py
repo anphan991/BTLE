@@ -26,11 +26,13 @@ from ble_core.schema import normalize_scan_payload, with_document_metadata  # no
 from ble_core.validation import bounded_duration  # noqa: E402
 from ble_core.version import __version__  # noqa: E402
 from blue_team_wids.real_air_wids import RealAirWidsMonitor  # noqa: E402
+from red_team.gatt_session import GattSessionManager  # noqa: E402
 from red_team.real_ble_auditor import (  # noqa: E402
     BluetoothUnavailableError,
     inspect_and_audit_real_device,
     parse_write_payload,
     read_gatt_characteristic_once,
+    require_configured_write_scope,
     scan_real_ble_devices,
     write_gatt_characteristic_once,
 )
@@ -256,6 +258,76 @@ async def cmd_write(
     )
 
 
+async def cmd_dos(
+    address: str,
+    mode: str,
+    char_uuid: str | None,
+    count: int,
+    raw_data: str,
+    encoding: str,
+    with_response: bool,
+    fmt: str,
+    output_path: str | None,
+    authorized: bool,
+) -> None:
+    if not authorized:
+        raise PermissionError("DoS probe bị chặn. Cần truyền --authorized và đặt BTLE_ALLOWED_TARGETS.")
+    require_configured_write_scope(address)
+    session = GattSessionManager()
+    wids = RealAirWidsMonitor()
+    try:
+        if mode == "connection_flood":
+            res = await session.probe_connection_flood(address, cycles=count, authorized=True)
+        else:
+            if not char_uuid:
+                raise ValueError(f"Chế độ {mode} yêu cầu truyền --uuid.")
+            await session.connect_and_inspect(address, read_chars=False, keep_connected=True)
+            if mode == "write_flood":
+                payload = parse_write_payload(raw_data, encoding=encoding)  # type: ignore[arg-type]
+                res = await session.probe_write_burst(
+                    char_uuid, payload, count=count, response=with_response, authorized=True
+                )
+            else:
+                res = await session.probe_read_rate_limit(char_uuid, count=count)
+
+        alerts = wids.ingest_host_dos_telemetry(
+            event_type=mode,
+            address=res.get("address") or address,
+            name=res.get("name") or address,
+            attempts=int(res.get("attempts", 0)),
+            succeeded=int(res.get("succeeded", 0)),
+            failed=int(res.get("failed", 0)),
+            dropped=bool(res.get("dropped", False)),
+            window_duration_s=float(res.get("elapsed_s", 1.0)),
+            char_uuid=char_uuid,
+        )
+        output_doc = {**res, "ids_alerts": [a.to_dict() for a in alerts]}
+        table_text = (
+            f"Target   : {res.get('name', address)} ({res.get('address', address)})\n"
+            f"Mode     : {mode}\n"
+            f"Attempts : {res.get('attempts')} (OK={res.get('succeeded')}, Fail={res.get('failed')}, Dropped={res.get('dropped')})\n"
+            f"Latency  : avg={res.get('avg_ms')}ms (min={res.get('min_ms')}ms, max={res.get('max_ms')}ms)\n"
+            f"Posture  : {res.get('posture')}\n"
+            f"IDS Alert: {alerts[0].rule_id + ' - ' + alerts[0].message if alerts else 'None'}"
+        )
+        md_text = (
+            f"# BLE DoS Resilience Probe ({mode})\n\n"
+            f"- **Target:** {res.get('name', address)} (`{res.get('address', address)}`)\n"
+            f"- **Attempts:** `{res.get('attempts')}` (Succeeded=`{res.get('succeeded')}`, Failed=`{res.get('failed')}`, Dropped=`{res.get('dropped')}`)\n"
+            f"- **Posture:** `{res.get('posture')}`\n"
+            f"- **IDS Alerts Triggered:** `{len(alerts)}`\n"
+        )
+        _emit_formatted(
+            with_document_metadata(output_doc, document_type="gatt_dos_probe", source="live"),
+            fmt=fmt,
+            table_text=table_text,
+            markdown_text=md_text,
+            output_path=output_path,
+        )
+    finally:
+        await session.disconnect()
+
+
 async def cmd_monitor(duration: float, csv_out: str | None) -> None:
     duration = bounded_duration(duration, minimum=2.0, maximum=300.0)
     monitor = RealAirWidsMonitor()
@@ -349,9 +421,31 @@ def main() -> None:
     )
     _add_format_args(p_write)
 
-    p_mon = sub.add_parser("monitor", help="Run real-time passive BLE Air WIDS monitor")
+    p_mon = sub.add_parser("monitor", help="Run passive BLE Air WIDS monitor")
     p_mon.add_argument("--duration", type=float, default=15.0)
     p_mon.add_argument("--csv", default=None, help="Export observed devices to CSV path")
+
+    p_dos = sub.add_parser(
+        "dos",
+        help="Authorized DoS resilience probe (connection_flood, write_flood, read_flood)",
+    )
+    p_dos.add_argument("-m", "--mac", required=True, help="Target BLE MAC address")
+    p_dos.add_argument(
+        "--mode",
+        choices=["connection_flood", "write_flood", "read_flood"],
+        default="connection_flood",
+    )
+    p_dos.add_argument("-u", "--uuid", default=None, help="Characteristic UUID (for write_flood/read_flood)")
+    p_dos.add_argument("--count", type=int, default=8, help="Number of bursts/cycles")
+    p_dos.add_argument("-d", "--data", default="01", help="Payload for write_flood")
+    p_dos.add_argument("--encoding", choices=["utf8", "hex"], default="hex")
+    p_dos.add_argument("--with-response", action="store_true", help="Use Write With Response in write_flood")
+    p_dos.add_argument(
+        "--authorized",
+        action="store_true",
+        help="Xác nhận target thuộc scope kiểm tra được phép",
+    )
+    _add_format_args(p_dos)
 
     args = parser.parse_args()
     try:
@@ -389,6 +483,21 @@ def main() -> None:
             )
         elif args.command == "monitor":
             asyncio.run(cmd_monitor(args.duration, args.csv))
+        elif args.command == "dos":
+            asyncio.run(
+                cmd_dos(
+                    args.mac,
+                    args.mode,
+                    args.uuid,
+                    args.count,
+                    args.data,
+                    args.encoding,
+                    args.with_response,
+                    args.format,
+                    args.output,
+                    args.authorized,
+                )
+            )
     except BluetoothUnavailableError as exc:
         print(f"[BLUETOOTH OFF] {exc}", file=sys.stderr)
         sys.exit(2)

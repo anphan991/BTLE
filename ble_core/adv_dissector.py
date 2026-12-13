@@ -151,6 +151,16 @@ KNOWN_SERVICE_SIGNATURES: dict[str, dict[str, Any]] = {
         "category": "OTA",
         "risk_tag": "OTA_EXPOSED",
     },
+    "0000fff0-0000-1000-8000-00805f9b34fb": {
+        "name": "Vendor Default Config / Control (0xFFF0)",
+        "category": "IoT Config",
+        "risk_tag": "DEFAULT_CONFIG_SURFACE",
+    },
+    "0000ffe0-0000-1000-8000-00805f9b34fb": {
+        "name": "HM-10 / Serial Default UART (0xFFE0)",
+        "category": "IoT Serial",
+        "risk_tag": "DEFAULT_CONFIG_SURFACE",
+    },
     "adabfb00-6e7d-4601-bda2-bffaa68956ba": {
         "name": "Fitbit Wearable Service",
         "category": "Audio/Accessory",

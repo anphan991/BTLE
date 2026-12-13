@@ -21,6 +21,7 @@
         <span id="badge-session" class="pill pill-muted">SESSION: -</span>
       </div>
       <div class="header-actions">
+        <button id="btn-new-session" class="btn btn-sm btn-warning" title="Ngắt kết nối, xóa dữ liệu cũ và tạo phiên làm việc mới">Phiên mới</button>
         <button id="btn-open-hex" class="btn btn-sm btn-secondary">Phân tích Hex</button>
         <button id="btn-windows-bonded" class="btn btn-sm btn-secondary">Thiết bị đã ghép đôi</button>
         <a href="/api/report/export" class="btn btn-sm btn-primary" target="_blank">Báo cáo HTML</a>
@@ -114,6 +115,10 @@
           <label class="checkbox-inline">
             <input type="checkbox" id="chk-keep-conn" checked /> Giữ kết nối
           </label>
+          <label class="checkbox-inline" title="Bật khi vừa thêm hoặc sửa service trên thiết bị để bỏ qua GATT cache cũ của Windows">
+            <input type="checkbox" id="chk-uncached-services" /> Làm mới dịch vụ
+          </label>
+          <button id="btn-gatt-refresh" class="btn btn-sm btn-warning" disabled title="Kết nối lại và bỏ qua cache Windows để tải lại cây dịch vụ GATT">Làm mới GATT</button>
           <button id="btn-gatt-pair" class="btn btn-sm btn-primary" disabled>Ghép đôi hệ điều hành</button>
           <button id="btn-save-snapshot" class="btn btn-sm btn-secondary" disabled>Lưu bản chụp</button>
           <button id="btn-gatt-disconnect" class="btn btn-sm btn-danger" disabled>Ngắt kết nối</button>
@@ -170,11 +175,45 @@
       </div>
 
       <div class="subpanel">
-        <h3>Phát hiện bảo mật và hướng khắc phục (<span id="findings-count">0</span>)</h3>
+        <div class="panel-header compact-header">
+          <h3>Phát hiện bảo mật và hướng khắc phục (<span id="findings-count">0</span>) <button class="explain-btn" data-topic="default_settings" aria-label="Mở giải thích" title="Giải thích rà soát cấu hình mặc định">?</button></h3>
+          <select id="findings-filter" class="input-sm" aria-label="Lọc phát hiện bảo mật">
+            <option value="all">Tất cả phát hiện</option>
+            <option value="default_settings">Cấu hình mặc định</option>
+            <option value="read_write">Đọc hoặc Ghi trái phép</option>
+            <option value="ota_hid">OTA / DFU / HID</option>
+          </select>
+        </div>
         <div id="gatt-findings-box" class="scroll-box empty-state">
           Chưa có kết quả kiểm toán.
         </div>
       </div>
+
+      <details class="subpanel">
+        <summary>
+          <span>
+            <strong>Kiểm thử chịu tải và DoS (Connection Flood, Write Burst)</strong>
+            <small>Chỉ chạy với thiết bị được phép và tự động kích hoạt IDS ở Tab 3</small>
+          </span>
+          <button class="explain-btn" data-topic="dos_flood" aria-label="Mở giải thích" title="Giải thích kiểm thử DoS">?</button>
+        </summary>
+        <div class="action-bar" style="margin:8px 0;flex-wrap:wrap;gap:6px;">
+          <select id="dos-mode" class="input-sm" aria-label="Chế độ kiểm thử DoS">
+            <option value="connection_flood">Connection Request Flooding</option>
+            <option value="write_flood">GATT Write Burst</option>
+            <option value="read_flood">GATT Read Burst</option>
+          </select>
+          <select id="dos-char-uuid" class="input-sm" style="max-width:220px;" aria-label="Chọn Characteristic cho Write hoặc Read Burst">
+            <option value="">Chọn Characteristic (nếu Write/Read)</option>
+          </select>
+          <input id="dos-cycles" class="input-sm" type="number" min="3" max="50" value="8" style="width:72px;" title="Số chu kỳ kết nối hoặc số lệnh burst" aria-label="Số chu kỳ hoặc số lệnh burst" />
+          <input id="dos-payload" class="input-sm mono" value="01" maxlength="64" style="width:110px;" placeholder="Hex payload" aria-label="Payload Hex cho Write Burst" />
+          <button id="btn-run-dos" class="btn btn-sm btn-warning" disabled>Chạy kiểm thử DoS</button>
+        </div>
+        <div id="dos-result-box" class="sim-result" aria-live="polite">
+          Kết nối thiết bị ở Tab 2 rồi chạy kiểm thử chịu tải; kết quả và cảnh báo IDS sẽ cập nhật đồng bộ.
+        </div>
+      </details>
 
       <div class="subpanel">
         <h3>So sánh trước và sau khi vá GATT</h3>
@@ -268,6 +307,7 @@
               <option value="hid">Bề mặt HID</option>
               <option value="ota">Phơi nhiễm OTA</option>
               <option value="tracker">Thiết bị theo dõi lặp lại</option>
+              <option value="dos">Tấn công DoS (Connection / GATT Flood)</option>
             </select>
           </label>
           <label class="field-stack">
@@ -352,8 +392,8 @@
       <div class="charts-pair wids-charts">
         <div class="subpanel">
           <div class="chart-header">
-            <h3>Lưu lượng Quảng bá (Gói/s)</h3>
-            <div class="legend"><span class="dot amber"></span> ADV/s</div>
+            <h3>Lưu lượng Quảng bá và ATT DoS (Gói/s)</h3>
+            <div class="legend"><span class="dot amber"></span> ADV/s <span class="dot cyan"></span> ATT DoS/s</div>
           </div>
           <canvas id="wids-pps-chart" width="420" height="145"></canvas>
         </div>
@@ -514,6 +554,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

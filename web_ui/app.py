@@ -10,7 +10,7 @@ import secrets
 from pathlib import Path
 import time
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import urlparse, urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from bleak.backends.device import BLEDevice
@@ -26,14 +26,19 @@ from ble_core.hex_inspector import inspect_hex_payload
 from ble_core.injection_simulator import normalize_simulation_payload
 from ble_core.security_intel import (
     compare_gatt_snapshots,
+    compute_security_grade,
     get_protocol_explanation,
+    get_vendor_remediation,
     list_gatt_snapshots,
     load_gatt_snapshot,
     save_gatt_snapshot,
 )
 from ble_core.schema import (
+    normalize_findings,
     normalize_gatt_payload,
     normalize_scan_payload,
+    summarize_confidence,
+    summarize_findings,
     with_document_metadata,
 )
 from ble_core.validation import (
@@ -78,6 +83,7 @@ class InspectRequest(_RequestModel):
     address: str = Field(..., min_length=1, max_length=128)
     read_chars: bool = True
     keep_connected: bool = True
+    uncached: bool = False
 
     @field_validator("address")
     @classmethod
@@ -104,6 +110,7 @@ class CharWriteRequest(CharActionRequest):
 
 class ScopeAuthorizeRequest(_RequestModel):
     address: str = Field(..., min_length=1, max_length=128)
+    mode: Literal["write", "connection_flood", "write_flood", "read_flood"] = "write"
 
     @field_validator("address")
     @classmethod
@@ -113,6 +120,29 @@ class ScopeAuthorizeRequest(_RequestModel):
 
 class RateLimitRequest(CharActionRequest):
     count: int = Field(15, ge=1, le=100)
+
+
+class DosProbeRequest(_RequestModel):
+    mode: Literal["connection_flood", "write_flood", "read_flood"] = "connection_flood"
+    address: str | None = Field(default=None, max_length=128)
+    uuid: str | None = Field(default=None, max_length=64)
+    cycles: int = Field(8, ge=3, le=50)
+    interval_ms: float = Field(0.0, ge=0.0, le=500.0)
+    data: str = Field("01", min_length=1, max_length=512)
+    encoding: Literal["utf8", "hex"] = "hex"
+    response: bool = False
+    authorized: bool = False
+    scope_token: str | None = Field(default=None, min_length=20, max_length=128)
+
+    @field_validator("address")
+    @classmethod
+    def validate_dos_address(cls, value: str | None) -> str | None:
+        return validate_target(value) if value else None
+
+    @field_validator("uuid")
+    @classmethod
+    def validate_dos_uuid(cls, value: str | None) -> str | None:
+        return validate_uuid(value) if value else None
 
 
 class SnapshotSaveRequest(_RequestModel):
@@ -186,7 +216,7 @@ class ThresholdsRequest(_RequestModel):
 
 
 class InjectionSimulationRequest(_RequestModel):
-    scenario: Literal["flood", "hid", "ota", "tracker", "custom"] = "custom"
+    scenario: Literal["flood", "hid", "ota", "tracker", "dos", "custom"] = "custom"
     address: str = Field("F0:00:00:00:00:01", min_length=1, max_length=128)
     name: str = Field("Lab Injection Beacon", min_length=1, max_length=80)
     vendor: str = Field("Lab Simulator", min_length=1, max_length=80)
@@ -268,7 +298,7 @@ class RealBleOrchestrator:
         self.session_source = "empty"
         self.audit = AuditTrail(root_dir=audit_dir)
         self.websocket_token = secrets.token_urlsafe(32)
-        self._scope_tokens: dict[str, tuple[str, float]] = {}
+        self._scope_tokens: dict[str, tuple[str, float, str]] = {}
         self.last_scan: dict[str, Any] = {
             "status": "never",
             "duration_s": None,
@@ -325,10 +355,19 @@ class RealBleOrchestrator:
                     "error": str(exc),
                 }
                 raise
+            previous_source = self.session_source
             self.scanned_devices = devices
             self._ble_device_cache = cache
             self.session_source = "live"
             self.audit.set_source(self.session_source)
+            if previous_source in {"demo", "import"}:
+                if not self.gatt_session.connected:
+                    self.gatt_session.address = ""
+                    self.gatt_session.name = ""
+                    self.gatt_session.last_error = None
+                    self.gatt_session.last_report = {}
+                if not self.air_wids.running:
+                    self.air_wids.reset()
             connectable_count = sum(
                 1 for d in devices if (d.get("raw_adv") or {}).get("is_connectable") is True
             )
@@ -354,15 +393,25 @@ class RealBleOrchestrator:
         return None
 
     async def run_inspect(
-        self, address: str, read_chars: bool, keep_connected: bool
+        self, address: str, read_chars: bool, keep_connected: bool, *, uncached: bool = False
     ) -> dict[str, Any]:
         self._scope_tokens.clear()
+        if self.session_source in {"demo", "import"}:
+            preloaded = self.gatt_session.last_report
+            if preloaded and str(preloaded.get("address", "")).upper() == address.strip().upper():
+                return {**preloaded, "gatt_session": self.gatt_session.get_state()}
+            raise RuntimeError(
+                f"Thiết bị {address} là dữ liệu mẫu ({self.session_source}), chưa có GATT snapshot kèm theo "
+                "và không kết nối Bluetooth thật. Hãy mở Tab 2 để xem thiết bị mẫu có sẵn hoặc bấm "
+                "'Quét Advertisement BLE' để quét thiết bị thật."
+            )
         adv_info = self.find_scanned_device(address)
         cached_dev = self._ble_device_cache.get(address.upper())
         report = await self.gatt_session.connect_and_inspect(
             address,
             read_chars=read_chars,
             keep_connected=keep_connected,
+            uncached=uncached,
             ble_device=cached_dev,
             adv_info=adv_info,
         )
@@ -389,6 +438,45 @@ class RealBleOrchestrator:
             )
         return {"imported": imported_kind, "status": self.get_status()}
 
+    async def reset_session(self) -> dict[str, Any]:
+        """Disconnect active GATT/WIDS, clear cached data, and start a fresh audit session."""
+        self._scope_tokens.clear()
+        await self.gatt_session.disconnect()
+        self.gatt_session.address = ""
+        self.gatt_session.name = ""
+        self.gatt_session.mtu_size = None
+        self.gatt_session.last_error = None
+        self.gatt_session.last_report = {}
+        self.gatt_session.verified_unauth_writes.clear()
+        self.gatt_session._last_adv_info = None
+        self.gatt_session.notify_events.clear()
+        self.gatt_session.gatt_events.clear()
+
+        self.air_wids.stop_recording()
+        await self.air_wids.stop()
+        self.air_wids.reset()
+
+        self.scanned_devices = []
+        self._ble_device_cache = {}
+        self.watched_address = None
+        self.session_source = "empty"
+        self.last_scan = {
+            "status": "never",
+            "duration_s": None,
+            "device_count": 0,
+            "connectable_count": 0,
+            "started_at": None,
+            "completed_at": None,
+            "error": None,
+        }
+        self.audit = AuditTrail(
+            self.audit.root_dir,
+            max_events=self.audit.max_events,
+            max_bytes=self.audit.max_bytes,
+        )
+        self.audit.log("session_reset", target="session")
+        return {"reset": True, "status": self.get_status()}
+
     def load_demo_fixtures(self) -> dict[str, Any]:
         """Load a deterministic end-to-end demo without touching the Bluetooth adapter."""
         scan_path = FIXTURES_DIR / "scan" / "scan_sample.json"
@@ -399,6 +487,82 @@ class RealBleOrchestrator:
         self.air_wids.reset()
         self.import_cli_json(json.loads(scan_path.read_text(encoding="utf-8")))
         self.import_cli_json(json.loads(gatt_path.read_text(encoding="utf-8")))
+        demo_report = dict(self.gatt_session.last_report)
+        demo_tree = list(demo_report.get("gatt_tree") or [])
+        demo_tree.append(
+            {
+                "uuid": "0000fff0-0000-1000-8000-00805f9b34fb",
+                "label": "Vendor Default Config / Control (0xFFF0)",
+                "handle": "0x30",
+                "characteristics": [
+                    {
+                        "uuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+                        "label": "Default PIN Config",
+                        "handle": "0x31",
+                        "properties": ["read", "write"],
+                        "descriptors": [],
+                        "read_status": "ALLOWED",
+                        "preview": "1234",
+                        "decoded": {
+                            "preview": "1234",
+                            "utf8": "1234",
+                            "is_ascii": True,
+                            "hex": "0x31323334",
+                            "length": 4,
+                            "ints": {"uint32_le": 875770417},
+                        },
+                    }
+                ],
+            }
+        )
+        demo_findings = list(demo_report.get("findings") or [])
+        demo_findings.append(
+            {
+                "finding_id": "REAL-GATT-DEFAULT-SETTINGS",
+                "title": "Default Settings / Factory Configuration Exposed",
+                "severity": "HIGH",
+                "characteristic_uuid": "0000fff1-0000-1000-8000-00805f9b34fb",
+                "evidence": "Mẫu demo: dịch vụ cấu hình 0xFFF0 mở quyền read/write và giữ PIN mặc định '1234'.",
+                "impact": "Thiết bị chưa đổi thiết lập gốc và mở quyền Write dễ bị chiếm quyền cấu hình.",
+                "remediation": "Đổi PIN mặc định và khóa xác thực LE Secure Connections cho dịch vụ 0xFFF0.",
+                "confidence": "LOW",
+                "verification": "IMPORTED_UNVERIFIED",
+                "vendor_remediation": get_vendor_remediation("Generic BLE", "REAL-GATT-DEFAULT-SETTINGS"),
+            }
+        )
+        demo_all_chars = [
+            ch for svc in demo_tree for ch in (svc.get("characteristics") or [])
+        ]
+        demo_report["gatt_tree"] = demo_tree
+        demo_report["summary"] = {
+            "services": len(demo_tree),
+            "characteristics": len(demo_all_chars),
+            "readable_allowed": sum(
+                1 for ch in demo_all_chars if ch.get("read_status") == "ALLOWED"
+            ),
+            "read_protected": sum(
+                1
+                for ch in demo_all_chars
+                if str(ch.get("read_status", "")).startswith("PROTECTED")
+            ),
+            "writable": sum(
+                1
+                for ch in demo_all_chars
+                if "write" in (ch.get("properties") or [])
+                or "write-without-response" in (ch.get("properties") or [])
+            ),
+            "notifiable": sum(
+                1
+                for ch in demo_all_chars
+                if "notify" in (ch.get("properties") or [])
+                or "indicate" in (ch.get("properties") or [])
+            ),
+        }
+        demo_report["findings"] = normalize_findings(demo_findings, source="import")
+        demo_report["severity_counts"] = summarize_findings(demo_report["findings"])
+        demo_report["finding_confidence_counts"] = summarize_confidence(demo_report["findings"])
+        demo_report["security_grade"] = compute_security_grade(demo_report)
+        self.gatt_session.last_report = demo_report
         self.session_source = "demo"
         self.audit.set_source(self.session_source)
 
@@ -422,6 +586,18 @@ class RealBleOrchestrator:
                 has_ota=True,
                 timestamp=timestamp,
             )
+        self.air_wids.ingest_host_dos_telemetry(
+            event_type="connection_flood",
+            address="DE:AD:00:00:00:01",
+            name="Demo OTA Sensor",
+            attempts=12,
+            succeeded=5,
+            failed=7,
+            dropped=True,
+            window_duration_s=1.2,
+            simulation_only=True,
+            timestamp=now,
+        )
         return {"demo": True, "status": self.get_status()}
 
     def get_status(self) -> dict[str, Any]:
@@ -445,29 +621,59 @@ class RealBleOrchestrator:
             "websocket_token": self.websocket_token,
         }
 
-    def authorize_gatt_write_scope(self, address: str) -> dict[str, Any]:
+    def authorize_gatt_write_scope(
+        self, address: str, *, mode: str = "write"
+    ) -> dict[str, Any]:
         normalized = validate_target(address).upper()
-        if not self.gatt_session.connected or self.gatt_session.address.upper() != normalized:
-            raise PermissionError("Chỉ cấp scope Write cho phiên GATT đang kết nối đúng target.")
+        active_connected = (
+            self.gatt_session.connected
+            and self.gatt_session.address.upper() == normalized
+        )
+        audited_live_target = (
+            self.session_source == "live"
+            and (
+                self.gatt_session.address.upper() == normalized
+                or str((self.gatt_session.last_report or {}).get("address", "")).upper() == normalized
+            )
+        )
+        scanned_live_target = (
+            mode == "connection_flood"
+            and self.session_source == "live"
+            and self.find_scanned_device(normalized) is not None
+        )
+        if not (active_connected or audited_live_target or scanned_live_target):
+            if mode == "connection_flood":
+                raise PermissionError(
+                    "Chỉ cấp scope Connection Flood cho thiết bị BLE thật đã quét hoặc kiểm toán trong phiên hiện tại."
+                )
+            raise PermissionError("Chỉ cấp scope Write cho phiên GATT đang kết nối hoặc đã kiểm toán trong phiên live.")
         token = secrets.token_urlsafe(24)
         expires_at = time.time() + 300.0
-        self._scope_tokens[normalized] = (token, expires_at)
+        self._scope_tokens[normalized] = (token, expires_at, mode)
         self.audit.log(
             "gatt_scope_authorized",
             target=normalized,
-            details={"expires_in_s": 300, "one_write": True},
+            details={"expires_in_s": 300, "one_write": True, "mode": mode},
         )
-        return {"scope_token": token, "target": normalized, "expires_at": expires_at}
+        return {"scope_token": token, "target": normalized, "expires_at": expires_at, "mode": mode}
 
-    def consume_gatt_write_scope(self, address: str, token: str | None) -> bool:
+    def consume_gatt_write_scope(
+        self, address: str, token: str | None, *, mode: str = "write"
+    ) -> bool:
         if not address:
             return False
         normalized = validate_target(address).upper()
         stored = self._scope_tokens.pop(normalized, None)
         if not stored or not token:
             return False
-        expected, expires_at = stored
-        return time.time() < expires_at and secrets.compare_digest(expected, token)
+        expected, expires_at, token_mode = stored
+        if time.time() >= expires_at or not secrets.compare_digest(expected, token):
+            return False
+        if token_mode == "connection_flood":
+            return mode == "connection_flood"
+        if token_mode == "write":
+            return mode in {"write", "write_flood", "read_flood"}
+        return token_mode == mode
 
     def export_devices_csv(self, *, privacy_safe: bool = False) -> str:
         """Export WIDS radar devices if present, else fall back to latest scan results."""
@@ -624,6 +830,12 @@ async def api_status() -> dict[str, Any]:
     return app.state.orch.get_status()
 
 
+@app.post("/api/session/reset")
+async def api_session_reset() -> dict[str, Any]:
+    orch: RealBleOrchestrator = app.state.orch
+    return await orch.reset_session()
+
+
 @app.post("/api/scan")
 async def api_scan(payload: ScanRequest | None = None) -> dict[str, Any]:
     req = payload or ScanRequest()
@@ -698,7 +910,10 @@ async def api_gatt_inspect(payload: InspectRequest) -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
     try:
         result = await orch.run_inspect(
-            payload.address, payload.read_chars, payload.keep_connected
+            payload.address,
+            payload.read_chars,
+            payload.keep_connected,
+            uncached=payload.uncached,
         )
         orch.audit.log(
             "gatt_inspect",
@@ -733,7 +948,7 @@ async def api_gatt_disconnect() -> dict[str, Any]:
 async def api_gatt_scope_authorize(payload: ScopeAuthorizeRequest) -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
     try:
-        return orch.authorize_gatt_write_scope(payload.address)
+        return orch.authorize_gatt_write_scope(payload.address, mode=payload.mode)
     except PermissionError as exc:
         orch.audit.log(
             "gatt_scope_authorize",
@@ -747,15 +962,24 @@ async def api_gatt_scope_authorize(payload: ScopeAuthorizeRequest) -> dict[str, 
 @app.post("/api/gatt/read")
 async def api_gatt_read(payload: CharActionRequest) -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
+    target = (
+        orch.gatt_session.address
+        or str((orch.gatt_session.last_report or {}).get("address") or "")
+    ).strip() or None
     try:
-        result = await orch.gatt_session.read_characteristic(payload.uuid)
-        orch.audit.log("gatt_read", target=orch.gatt_session.address or None, details={"uuid": payload.uuid})
-        return result
+        result = await orch.gatt_session.read_characteristic(
+            payload.uuid,
+            target_address=target,
+            ble_device=orch._ble_device_cache.get(target.upper()) if target else None,
+            adv_info=orch.find_scanned_device(target) if target else None,
+        )
+        orch.audit.log("gatt_read", target=orch.gatt_session.address or target, details={"uuid": payload.uuid})
+        return {**result, "gatt_session": orch.gatt_session.get_state()}
     except RuntimeError as exc:
         orch.audit.log(
             "gatt_read",
             success=False,
-            target=orch.gatt_session.address or None,
+            target=orch.gatt_session.address or target,
             details={"uuid": payload.uuid, "error": str(exc)},
         )
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -764,7 +988,10 @@ async def api_gatt_read(payload: CharActionRequest) -> dict[str, Any]:
 @app.post("/api/gatt/write")
 async def api_gatt_write(payload: CharWriteRequest) -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
-    target = orch.gatt_session.address or None
+    target = (
+        orch.gatt_session.address
+        or str((orch.gatt_session.last_report or {}).get("address") or "")
+    ).strip() or None
     if (
         not payload.authorized
         or not orch.consume_gatt_write_scope(target or "", payload.scope_token)
@@ -784,7 +1011,12 @@ async def api_gatt_write(payload: CharWriteRequest) -> dict[str, Any]:
         if not raw_bytes:
             raise ValueError("Payload không được để trống.")
         result = await orch.gatt_session.write_characteristic(
-            payload.uuid, raw_bytes, response=payload.response
+            payload.uuid,
+            raw_bytes,
+            response=payload.response,
+            target_address=target,
+            ble_device=orch._ble_device_cache.get(target.upper()) if target else None,
+            adv_info=orch.find_scanned_device(target) if target else None,
         )
         orch.audit.log(
             "gatt_write",
@@ -798,7 +1030,7 @@ async def api_gatt_write(payload: CharWriteRequest) -> dict[str, Any]:
                 "status": result.get("status"),
             },
         )
-        return result
+        return {**result, "gatt_session": orch.gatt_session.get_state()}
     except (ValueError, RuntimeError) as exc:
         orch.audit.log(
             "gatt_write",
@@ -829,16 +1061,44 @@ async def api_gatt_pair() -> dict[str, Any]:
 @app.post("/api/gatt/rate-limit")
 async def api_gatt_rate_limit(payload: RateLimitRequest) -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
+    target = (
+        orch.gatt_session.address
+        or str((orch.gatt_session.last_report or {}).get("address") or "")
+    ).strip() or None
     try:
         result = await orch.gatt_session.probe_read_rate_limit(
-            payload.uuid, payload.count
+            payload.uuid,
+            payload.count,
+            target_address=target,
+            ble_device=orch._ble_device_cache.get(target.upper()) if target else None,
+            adv_info=orch.find_scanned_device(target) if target else None,
+        )
+        ids_alerts = orch.air_wids.ingest_host_dos_telemetry(
+            event_type="read_flood",
+            address=result.get("address") or orch.gatt_session.address or "-",
+            name=result.get("name") or orch.gatt_session.name or "",
+            attempts=int(result.get("attempts", 0)),
+            succeeded=int(result.get("succeeded", 0)),
+            failed=int(result.get("failed", 0)),
+            dropped=bool(result.get("dropped", False)),
+            window_duration_s=float(result.get("elapsed_s", 1.0)),
+            char_uuid=payload.uuid,
         )
         orch.audit.log(
             "gatt_rate_limit",
             target=orch.gatt_session.address or None,
-            details={"uuid": payload.uuid, "attempts": result.get("attempts", 0), "posture": result.get("posture")},
+            details={
+                "uuid": payload.uuid,
+                "attempts": result.get("attempts", 0),
+                "posture": result.get("posture"),
+                "ids_alerts": len(ids_alerts),
+            },
         )
-        return result
+        return {
+            **result,
+            "ids_alerts": [a.to_dict() for a in ids_alerts],
+            "wids": orch.air_wids.get_snapshot(watch_address=orch.watched_address),
+        }
     except RuntimeError as exc:
         orch.audit.log(
             "gatt_rate_limit",
@@ -847,6 +1107,117 @@ async def api_gatt_rate_limit(payload: RateLimitRequest) -> dict[str, Any]:
             details={"uuid": payload.uuid, "error": str(exc)},
         )
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/gatt/dos")
+async def api_gatt_dos_probe(payload: DosProbeRequest) -> dict[str, Any]:
+    """Run an authorized DoS resilience probe (Connection Flood, Write Burst, Read Burst) and feed IDS."""
+    orch: RealBleOrchestrator = app.state.orch
+    target = (
+        payload.address
+        or orch.gatt_session.address
+        or str((orch.gatt_session.last_report or {}).get("address") or "")
+    ).strip()
+    if (
+        not target
+        or not payload.authorized
+        or not orch.consume_gatt_write_scope(target, payload.scope_token, mode=payload.mode)
+    ):
+        orch.audit.log(
+            "gatt_dos_blocked",
+            success=False,
+            target=target or None,
+            details={"mode": payload.mode, "reason": "server_scope_token_required"},
+        )
+        raise HTTPException(
+            status_code=403,
+            detail="Kiểm thử DoS / Connection Flooding bị chặn. Hãy xác nhận thiết bị thuộc phạm vi kiểm tra trước khi chạy.",
+        )
+
+    try:
+        payload_hash: str | None = None
+        payload_len = 0
+        if payload.mode == "connection_flood":
+            adv_info = orch.find_scanned_device(target)
+            cached_dev = orch._ble_device_cache.get(target.upper())
+            result = await orch.gatt_session.probe_connection_flood(
+                target,
+                cycles=payload.cycles,
+                interval_ms=payload.interval_ms,
+                authorized=True,
+                ble_device=cached_dev,
+                adv_info=adv_info,
+            )
+        elif payload.mode == "write_flood":
+            if not payload.uuid:
+                raise ValueError("Chế độ Write Burst cần chọn Characteristic UUID có quyền Write.")
+            raw_bytes = parse_write_payload(payload.data, encoding=payload.encoding)
+            if not raw_bytes:
+                raise ValueError("Payload Write Burst không được để trống.")
+            payload_len = len(raw_bytes)
+            payload_hash = hashlib.sha256(raw_bytes).hexdigest()
+            result = await orch.gatt_session.probe_write_burst(
+                payload.uuid,
+                raw_bytes,
+                count=payload.cycles,
+                response=payload.response,
+                authorized=True,
+                target_address=target,
+                ble_device=orch._ble_device_cache.get(target.upper()),
+                adv_info=orch.find_scanned_device(target),
+            )
+        else:
+            if not payload.uuid:
+                raise ValueError("Chế độ Read Burst cần chọn Characteristic UUID có quyền Read.")
+            result = await orch.gatt_session.probe_read_rate_limit(
+                payload.uuid,
+                count=payload.cycles,
+                target_address=target,
+                ble_device=orch._ble_device_cache.get(target.upper()),
+                adv_info=orch.find_scanned_device(target),
+            )
+
+        ids_alerts = orch.air_wids.ingest_host_dos_telemetry(
+            event_type=payload.mode,
+            address=result.get("address") or target,
+            name=result.get("name") or orch.gatt_session.name or "",
+            attempts=int(result.get("attempts", 0)),
+            succeeded=int(result.get("succeeded", 0)),
+            failed=int(result.get("failed", 0)),
+            dropped=bool(result.get("dropped", False)),
+            window_duration_s=float(result.get("elapsed_s", 1.0)),
+            char_uuid=payload.uuid,
+        )
+        orch.audit.log(
+            "gatt_dos_probe",
+            target=target,
+            details={
+                "mode": payload.mode,
+                "uuid": payload.uuid,
+                "attempts": result.get("attempts", 0),
+                "succeeded": result.get("succeeded", 0),
+                "failed": result.get("failed", 0),
+                "dropped": result.get("dropped", False),
+                "payload_len": payload_len,
+                "payload_sha256": payload_hash,
+                "ids_alerts": len(ids_alerts),
+            },
+        )
+        return {
+            **result,
+            "ids_alerts": [a.to_dict() for a in ids_alerts],
+            "gatt_session": orch.gatt_session.get_state(),
+            "wids": orch.air_wids.get_snapshot(watch_address=orch.watched_address),
+        }
+    except (ValueError, RuntimeError, PermissionError, BluetoothUnavailableError) as exc:
+        orch.audit.log(
+            "gatt_dos_probe",
+            success=False,
+            target=target,
+            details={"mode": payload.mode, "uuid": payload.uuid, "error": str(exc)},
+        )
+        status_code = 403 if isinstance(exc, PermissionError) else 400
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
 
 
 @app.post("/api/gatt/snapshot/save")
@@ -1355,9 +1726,6 @@ async def api_export_evidence() -> Response:
     )
 
 
-LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-
-
 def _host_without_port(host_header: str) -> str:
     host = (host_header or "").strip()
     if host.startswith("["):
@@ -1387,12 +1755,15 @@ def _loopback_origin_allowed(origin: str | None, host_header: str) -> bool:
         return False
     if parsed.scheme not in {"http", "https"}:
         return False
-    if (parsed.hostname or "").lower() not in LOOPBACK_HOSTS:
+    if (parsed.hostname or "").lower() not in {"localhost", "127.0.0.1", "::1"}:
         return False
     request_port = _host_port(host_header)
     if origin_port is not None and request_port is not None and origin_port != request_port:
         return False
     return True
+
+
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def is_allowed_ws_request(
@@ -1402,12 +1773,21 @@ def is_allowed_ws_request(
     token: str | None,
     expected_token: str,
 ) -> bool:
-    """Validate loopback host, same-port origin, and session token."""
+    """Validate loopback host, matching origin on any loopback port, and session token."""
     if not host or not origin or not token:
         return False
     if not secrets.compare_digest(token, expected_token):
         return False
-    if _host_without_port(host) not in LOOPBACK_HOSTS:
+    try:
+        host_parsed = urlparse(f"http://{host}")
+        origin_parsed = urlparse(origin)
+    except ValueError:
+        return False
+    if origin_parsed.scheme not in {"http", "https"}:
+        return False
+    host_name = (host_parsed.hostname or "").lower()
+    origin_name = (origin_parsed.hostname or "").lower()
+    if host_name not in LOOPBACK_HOSTS or origin_name not in LOOPBACK_HOSTS:
         return False
     return _loopback_origin_allowed(origin, host)
 
@@ -1417,7 +1797,7 @@ async def ws_live(websocket: WebSocket) -> None:
     orch = _orch(websocket)
     token = websocket.query_params.get("token")
     origin = websocket.headers.get("origin")
-    host = websocket.headers.get("host")
+    host = websocket.headers.get("host", "127.0.0.1:8000")
     if not is_allowed_ws_request(
         host=host,
         origin=origin,

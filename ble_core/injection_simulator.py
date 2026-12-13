@@ -7,7 +7,7 @@ from typing import Any, Literal
 from ble_core.validation import MAX_CAPTURE_SECTION_BYTES, validate_hex_input, validate_label, validate_target
 
 
-SimulationScenario = Literal["flood", "hid", "ota", "tracker", "custom"]
+SimulationScenario = Literal["flood", "hid", "ota", "tracker", "dos", "custom"]
 MAX_SIMULATION_PAYLOAD_BYTES = 31
 
 _SCENARIO_DEFAULTS: dict[str, dict[str, Any]] = {
@@ -34,6 +34,12 @@ _SCENARIO_DEFAULTS: dict[str, dict[str, Any]] = {
         "vendor": "Lab Simulator",
         "category": "Tracker",
         "risk_tags": ["TRACKER_CANDIDATE"],
+    },
+    "dos": {
+        "name": "Lab DoS Target Simulator",
+        "vendor": "Lab Simulator",
+        "category": "Availability / IDS Test",
+        "risk_tags": ["DOS_FLOOD_TEST"],
     },
     "custom": {
         "name": "Lab Injection Beacon",

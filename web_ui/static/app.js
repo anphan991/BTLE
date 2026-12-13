@@ -1,10 +1,12 @@
 const MAX_POINTS = 60;
 const widsAdvHistory = Array(MAX_POINTS).fill(0);
+const widsAttHistory = Array(MAX_POINTS).fill(0);
 
 let scannedDevices = [];
 let selectedScanAddress = null;
 let currentGattReport = null;
 let currentGattSession = {};
+let currentSessionSource = "empty";
 let currentWidsSnapshot = null;
 let pendingWrite = null;
 let websocketToken = null;
@@ -108,9 +110,22 @@ function closeAllModals() {
 }
 
 function openWriteConfirm(spec) {
-  pendingWrite = spec;
+  pendingWrite = { kind: "write", ...spec };
+  el("write-confirm-title").textContent = "Xác nhận ghi GATT";
+  el("btn-write-confirm").textContent = "Gửi payload";
   el("write-confirm-target").textContent =
     `${spec.label || "Characteristic"} (${spec.uuid}) - ${spec.encoding.toUpperCase()} - ${spec.data}`;
+  el("chk-write-authorized").checked = false;
+  el("btn-write-confirm").disabled = true;
+  el("modal-write-confirm").classList.remove("hidden");
+}
+
+function openDosConfirm(spec) {
+  pendingWrite = { kind: "dos", ...spec };
+  el("write-confirm-title").textContent = "Xác nhận kiểm thử DoS / Flooding";
+  el("btn-write-confirm").textContent = "Chạy kiểm thử DoS";
+  el("write-confirm-target").textContent =
+    `${spec.modeLabel} (${spec.address}) - Số lần: ${spec.cycles}${spec.uuid ? ` - UUID: ${spec.uuid}` : ""}`;
   el("chk-write-authorized").checked = false;
   el("btn-write-confirm").disabled = true;
   el("modal-write-confirm").classList.remove("hidden");
@@ -119,12 +134,43 @@ function openWriteConfirm(spec) {
 async function submitPendingWrite() {
   if (!pendingWrite || !el("chk-write-authorized").checked) return;
   const btn = el("btn-write-confirm");
-  setBusy(btn, true, "Đang gửi...");
+  const isDos = pendingWrite.kind === "dos";
+  setBusy(btn, true, isDos ? "Đang kiểm thử..." : "Đang gửi...");
   try {
-    const target = currentGattSession?.address;
-    if (!target) throw new Error("Chưa có target GATT đang kết nối.");
-    const scope = await apiPost("/api/gatt/scope/authorize", { address: target });
+    const target = currentGattSession?.address || currentGattReport?.address;
+    if (!target) throw new Error("Chưa chọn target GATT để thực thi.");
+    const scope = await apiPost("/api/gatt/scope/authorize", {
+      address: target,
+      mode: isDos ? pendingWrite.mode : "write",
+    });
+    if (isDos) {
+      const { kind: _kind, modeLabel: _modeLabel, ...dosRequest } = pendingWrite;
+      const res = await apiPost("/api/gatt/dos", {
+        ...dosRequest,
+        address: target,
+        authorized: true,
+        scope_token: scope.scope_token,
+      });
+      if (res.wids) renderWidsSnapshot(res.wids);
+      if (res.gatt_session) {
+        currentGattSession = res.gatt_session;
+        renderGattTreeFiltered();
+        renderNotifyStream(currentGattSession);
+        updateHeaderStatus({ gatt_session: res.gatt_session });
+        updateDosButtonState();
+      }
+      const alertCount = (res.ids_alerts || []).length;
+      const summaryText =
+        `[${res.label}] Thử ${res.attempts} lần (Thành công ${res.succeeded}, Lỗi ${res.failed}, Dropped=${res.dropped ? "YES" : "NO"}) ` +
+        `| TB=${res.avg_ms}ms | ${res.posture} | IDS đã kích hoạt ${alertCount} cảnh báo ở Tab 3.`;
+      const dosBox = el("dos-result-box");
+      if (dosBox) dosBox.textContent = summaryText;
+      setBanner("gatt-banner", summaryText, Boolean(res.dropped || res.failed > 0));
+      closeAllModals();
+      return;
+    }
     const {
+      kind: _kind,
       label: _displayLabel,
       readable,
       beforePreview: _beforePreview,
@@ -178,6 +224,11 @@ async function submitPendingWrite() {
       `Đã thử ghi ${res.label} (${res.payload_len}B = 0x${res.payload_hex}): ${res.status}.${securityNote}${verificationNote}`,
       isWarn
     );
+    if (res.gatt_session) {
+      currentGattSession = res.gatt_session;
+      updateHeaderStatus({ gatt_session: res.gatt_session });
+      updateDosButtonState();
+    }
     if (res.security_grade && currentGattReport) {
       currentGattReport.security_grade = res.security_grade;
       renderGattReport(currentGattReport, currentGattSession);
@@ -186,7 +237,7 @@ async function submitPendingWrite() {
   } catch (err) {
     setBanner("gatt-banner", errorMessage(err, "Không thể ghi dữ liệu vào characteristic."), true);
   } finally {
-    setBusy(btn, false, "Gửi payload");
+    setBusy(btn, false, isDos ? "Chạy kiểm thử DoS" : "Gửi payload");
   }
 }
 
@@ -368,6 +419,7 @@ function updateHeaderStatus(payload) {
     demo: "DEMO",
   };
   if (payload.session_source && el("badge-source")) {
+    currentSessionSource = payload.session_source;
     el("badge-source").textContent = `NGUỒN: ${sourceLabels[payload.session_source] || payload.session_source.toUpperCase()}`;
     setWorkflowStep(
       payload.session_source === "empty"
@@ -668,8 +720,12 @@ function renderGattReport(report, sessionState) {
 
   el("gatt-target-label").textContent = currentGattReport.address
     ? `${currentGattReport.name} (${currentGattReport.address})`
-    : "No target selected";
+    : "Chưa chọn thiết bị";
   el("btn-save-snapshot").disabled = !currentGattReport.address;
+  if (el("btn-gatt-refresh")) {
+    el("btn-gatt-refresh").disabled =
+      !currentGattReport.address || currentSessionSource !== "live";
+  }
 
   const gradeEl = el("gatt-kpi-grade");
   if (grade.grade) {
@@ -692,9 +748,92 @@ function renderGattReport(report, sessionState) {
   el("gatt-kpi-mtu").textContent = currentGattReport.mtu_size ?? "-";
   el("findings-count").textContent = findings.length;
 
+  populateDosCharacteristics(tree, Boolean(currentGattSession?.connected));
   renderGattTreeFiltered();
   renderGattFindings(findings);
   renderNotifyStream(currentGattSession);
+}
+
+function updateDosButtonState() {
+  const runBtn = el("btn-run-dos");
+  const dosBox = el("dos-result-box");
+  const mode = el("dos-mode")?.value || "connection_flood";
+  const charUuid = el("dos-char-uuid")?.value || "";
+  const isConnected = Boolean(currentGattSession?.connected);
+  const targetAddr = currentGattSession?.address || currentGattReport?.address || "";
+  const hasLiveTarget = Boolean(targetAddr) && currentSessionSource === "live";
+
+  if (runBtn) {
+    if (!hasLiveTarget) {
+      runBtn.disabled = true;
+    } else if (mode === "connection_flood") {
+      runBtn.disabled = false;
+    } else {
+      runBtn.disabled = !charUuid;
+    }
+  }
+  if (!dosBox) return;
+  const txt = dosBox.textContent || "";
+  const isPlaceholder =
+    txt.includes("Kết nối thiết bị ở Tab 2") ||
+    txt.includes("Chế độ Demo") ||
+    txt.includes("Thiết bị đã lập cây GATT xong") ||
+    txt.includes("Thiết bị đang giữ kết nối GATT");
+  if (!isPlaceholder) return;
+
+  if (currentSessionSource === "demo" && !isConnected) {
+    dosBox.textContent =
+      "Chế độ Demo không kết nối Bluetooth thật nên nút DoS ở đây đang khóa. Hãy mở Tab 3 -> Mô phỏng Packet Injection -> chọn kịch bản Tấn công DoS để xem hoặc chạy mô phỏng.";
+  } else if (hasLiveTarget && !isConnected) {
+    dosBox.textContent =
+      "Sẵn sàng chạy lại cả Connection Request Flooding, Write Burst và Read Burst (nếu phiên trước vừa ngắt, công cụ tự kết nối lại khi bạn bấm chạy).";
+  } else if (hasLiveTarget && isConnected) {
+    dosBox.textContent =
+      "Thiết bị đang giữ kết nối GATT. Chọn chế độ Connection Request Flooding, Write Burst hoặc Read Burst rồi bấm Chạy kiểm thử DoS.";
+  }
+}
+
+function populateDosCharacteristics(tree, _isConnected) {
+  const sel = el("dos-char-uuid");
+  const mode = el("dos-mode")?.value || "connection_flood";
+  if (sel) {
+    const prevValue = sel.value;
+    const options = [];
+    (tree || []).forEach((svc) => {
+      (svc.characteristics || []).forEach((ch) => {
+        const props = ch.properties || [];
+        if (mode === "read_flood" && !props.includes("read")) return;
+        if (
+          mode === "write_flood" &&
+          !props.includes("write") &&
+          !props.includes("write-without-response")
+        ) {
+          return;
+        }
+        const propsText = props.join(", ");
+        const statusHint =
+          mode === "read_flood" && ch.read_status === "ALLOWED" ? " [ALLOWED]" : "";
+        options.push(
+          `<option value="${esc(ch.uuid)}">${esc(ch.label)} (${esc(propsText || "none")})${esc(statusHint)}</option>`
+        );
+      });
+    });
+    if (mode === "connection_flood") {
+      sel.innerHTML = "<option value=''>Không cần UUID (Connection Flooding)</option>";
+    } else if (options.length) {
+      sel.innerHTML = options.join("");
+      if (prevValue && Array.from(sel.options).some((opt) => opt.value === prevValue)) {
+        sel.value = prevValue;
+      }
+    } else {
+      const emptyMsg =
+        mode === "write_flood"
+          ? "Không có Characteristic có quyền Write"
+          : "Không có Characteristic có quyền Read";
+      sel.innerHTML = `<option value=''>${emptyMsg}</option>`;
+    }
+  }
+  updateDosButtonState();
 }
 
 function renderGattTreeFiltered() {
@@ -760,9 +899,12 @@ function renderGattTreeFiltered() {
         ${svc.characteristics
           .map((ch) => {
             const props = ch.properties || [];
-            const canRead = isConnected && props.includes("read");
+            const canLiveTarget =
+              isConnected ||
+              (currentSessionSource === "live" && Boolean(currentGattReport?.address));
+            const canRead = canLiveTarget && props.includes("read");
             const canWrite =
-              isConnected &&
+              canLiveTarget &&
               (props.includes("write") || props.includes("write-without-response"));
             const canNotify = isConnected && (props.includes("notify") || props.includes("indicate"));
             const isSubbed = subSet.has(String(ch.uuid).toLowerCase());
@@ -859,9 +1001,11 @@ function renderGattTreeFiltered() {
       setBanner("gatt-banner", `Đang gửi 15 lệnh đọc liên tiếp tới ${uuid} để kiểm tra Rate-Limit...`);
       try {
         const res = await apiPost("/api/gatt/rate-limit", { uuid, count: 15 });
+        if (res.wids) renderWidsSnapshot(res.wids);
+        const idsCount = (res.ids_alerts || []).length;
         setBanner(
           "gatt-banner",
-          `Rate-Limit [${res.label}]: Thành công ${res.succeeded}/${res.attempts} | TB=${res.avg_ms}ms (Min=${res.min_ms}ms, Max=${res.max_ms}ms) -> ${res.posture}`,
+          `Rate-Limit [${res.label}]: Thành công ${res.succeeded}/${res.attempts} | TB=${res.avg_ms}ms (Min=${res.min_ms}ms, Max=${res.max_ms}ms) -> ${res.posture}${idsCount ? ` | IDS +${idsCount} cảnh báo` : ""}`,
           res.dropped || res.failed > 0
         );
       } catch (err) {
@@ -918,21 +1062,47 @@ function renderGattTreeFiltered() {
 
 function renderGattFindings(findings) {
   const box = el("gatt-findings-box");
-  if (!findings || findings.length === 0) {
+  const filterMode = el("findings-filter")?.value || "all";
+  const allFindings = findings || [];
+  const filtered = allFindings.filter((f) => {
+    const fid = String(f.finding_id || "");
+    if (filterMode === "default_settings") return fid === "REAL-GATT-DEFAULT-SETTINGS";
+    if (filterMode === "read_write") {
+      return [
+        "REAL-GATT-SENSITIVE-READ",
+        "REAL-GATT-WRITABLE-SURFACE",
+        "REAL-GATT-WRITE-WITHOUT-RESPONSE",
+        "REAL-GATT-UNAUTHENTICATED-NOTIFY",
+        "REAL-GATT-CUSTOM-READABLE",
+      ].includes(fid);
+    }
+    if (filterMode === "ota_hid") {
+      return ["REAL-GATT-OTA-SURFACE", "REAL-GATT-HID-SURFACE"].includes(fid);
+    }
+    return true;
+  });
+  el("findings-count").textContent = `${filtered.length}/${allFindings.length}`;
+  if (filtered.length === 0) {
     box.className = "scroll-box empty-state";
-    box.textContent = currentGattReport?.address
+    box.textContent = allFindings.length
+      ? "Không có phát hiện nào khớp bộ lọc đã chọn."
+      : currentGattReport?.address
       ? "Không phát hiện lỗ hổng đọc/ghi trái phép."
       : "Chưa có kết quả kiểm toán.";
     return;
   }
   box.className = "scroll-box";
-  box.innerHTML = findings
+  box.innerHTML = filtered
     .map((f) => {
       const vr = f.vendor_remediation;
+      const defBadge =
+        f.finding_id === "REAL-GATT-DEFAULT-SETTINGS"
+          ? ' <span class="pill pill-amber">CẤU HÌNH MẶC ĐỊNH</span>'
+          : "";
       return `
       <div class="finding-card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-          <strong>[${esc(f.finding_id)}] ${esc(f.title)}</strong>
+          <strong>[${esc(f.finding_id)}] ${esc(f.title)}${defBadge}</strong>
           <span>
             <span class="sev sev-${esc(f.severity)}">${esc(f.severity)}</span>
             <span class="confidence confidence-${esc(f.confidence || "MEDIUM")}">Tin cậy ${esc(f.confidence || "MEDIUM")}</span>
@@ -1276,7 +1446,12 @@ function renderWidsSnapshot(snap, options = {}) {
   if (!options.skipHistory) {
     widsAdvHistory.push(Number(snap.adv_pps || 0));
     if (widsAdvHistory.length > MAX_POINTS) widsAdvHistory.shift();
-    drawChart("wids-pps-chart", [{ data: widsAdvHistory, color: "#b78752" }], 0, null);
+    widsAttHistory.push(Number(snap.att_pps || 0));
+    if (widsAttHistory.length > MAX_POINTS) widsAttHistory.shift();
+    drawChart("wids-pps-chart", [
+      { data: widsAdvHistory, color: "#b78752" },
+      { data: widsAttHistory, color: "#38bdf8" },
+    ], 0, null);
 
     el("watch-label").textContent = snap.watched_address || "Chưa chọn MAC";
     const rssiPoints = (snap.watched_rssi_history || []).map((p) => p.rssi);
@@ -1524,8 +1699,21 @@ function updateCaptureSelectionSummary() {
   pill.textContent = `Phát lại: ${selected?.textContent || sel.value}`;
 }
 
-async function inspectDevice(address) {
+async function inspectDevice(address, options = {}) {
   switchTab("gatt");
+  if (
+    (currentSessionSource === "demo" || currentSessionSource === "import") &&
+    currentGattReport?.address &&
+    currentGattReport.address.toUpperCase() === String(address || "").toUpperCase()
+  ) {
+    renderGattReport(currentGattReport, currentGattSession);
+    const label = currentSessionSource === "demo" ? "Demo" : "JSON";
+    setBanner(
+      "gatt-banner",
+      `Đang hiển thị kết quả GATT mẫu (${label}) cho ${currentGattReport.name} (${currentGattReport.address}) - không kết nối Bluetooth thật.`
+    );
+    return;
+  }
   setWorkflowStep("Bước 2 - Đang kết nối và lập cây GATT");
   let elapsed = 0;
   setBanner("gatt-banner", `Đang kết nối tới ${address} và liệt kê GATT (0 giây)...`);
@@ -1533,23 +1721,33 @@ async function inspectDevice(address) {
     elapsed += 1;
     setBanner("gatt-banner", `Đang kết nối tới ${address} và liệt kê GATT (${elapsed} giây)...`);
   }, 1000);
-  document.querySelectorAll(".btn-quick-inspect, #btn-dissect-inspect").forEach((b) => {
+  document.querySelectorAll(".btn-quick-inspect, #btn-dissect-inspect, #btn-gatt-refresh").forEach((b) => {
     b.disabled = true;
   });
   try {
     const readChars = el("chk-read-chars").checked;
     const keepConnected = el("chk-keep-conn").checked;
+    const uncached = Boolean(options.forceUncached || el("chk-uncached-services")?.checked);
     const data = await apiPost("/api/gatt/inspect", {
       address,
       read_chars: readChars,
       keep_connected: keepConnected,
+      uncached,
     });
     clearInterval(timer);
     renderGattReport(data, data.gatt_session);
-    setBanner(
-      "gatt-banner",
-      `Đã kiểm tra ${data.name} (${data.address}): ${data.summary.services} dịch vụ, ${data.summary.characteristics} đặc tính, Xếp hạng ${data.security_grade?.grade} (${data.security_grade?.score}/100).`
-    );
+    if (currentSessionSource === "demo" || currentSessionSource === "import") {
+      const label = currentSessionSource === "demo" ? "Demo" : "JSON";
+      setBanner(
+        "gatt-banner",
+        `Đang hiển thị kết quả GATT mẫu (${label}) cho ${data.name} (${data.address}) - không kết nối Bluetooth thật.`
+      );
+    } else {
+      setBanner(
+        "gatt-banner",
+        `Đã kiểm tra ${data.name} (${data.address}): ${data.summary.services} dịch vụ, ${data.summary.characteristics} đặc tính, Xếp hạng ${data.security_grade?.grade} (${data.security_grade?.score}/100).`
+      );
+    }
   } catch (err) {
     clearInterval(timer);
     setBanner("gatt-banner", err.message, true);
@@ -1557,6 +1755,11 @@ async function inspectDevice(address) {
     clearInterval(timer);
     renderScannedList();
     if (selectedScanAddress) selectDissectDevice(selectedScanAddress);
+    if (el("btn-gatt-refresh")) {
+      el("btn-gatt-refresh").disabled =
+        !(currentGattReport?.address || currentGattSession?.address) ||
+        currentSessionSource !== "live";
+    }
   }
 }
 
@@ -1599,6 +1802,52 @@ async function init() {
   el("scan-filter").onchange = renderScannedList;
   el("gatt-search").oninput = renderGattTreeFiltered;
   el("gatt-prop-filter").onchange = renderGattTreeFiltered;
+  if (el("findings-filter")) {
+    el("findings-filter").onchange = () => renderGattFindings(currentGattReport?.findings || []);
+  }
+  if (el("dos-mode")) {
+    const syncDosFields = () => {
+      const mode = el("dos-mode").value;
+      if (el("dos-char-uuid")) el("dos-char-uuid").disabled = mode === "connection_flood";
+      if (el("dos-payload")) el("dos-payload").disabled = mode !== "write_flood";
+      populateDosCharacteristics(
+        currentGattReport?.gatt_tree || [],
+        Boolean(currentGattSession?.connected)
+      );
+    };
+    el("dos-mode").onchange = syncDosFields;
+    if (el("dos-char-uuid")) el("dos-char-uuid").onchange = updateDosButtonState;
+    syncDosFields();
+  }
+  if (el("btn-run-dos")) {
+    el("btn-run-dos").onclick = () => {
+      const target = currentGattSession?.address || currentGattReport?.address;
+      const mode = el("dos-mode")?.value || "connection_flood";
+      if (!target || currentSessionSource !== "live") {
+        setBanner("gatt-banner", "Cần quét và chọn một thiết bị BLE thật trước khi chạy kiểm thử DoS.", true);
+        return;
+      }
+      const uuid = mode === "connection_flood" ? null : (el("dos-char-uuid")?.value || null);
+      if (mode !== "connection_flood" && !uuid) {
+        setBanner("gatt-banner", "Chọn một Characteristic UUID hỗ trợ đúng quyền trước khi chạy Write/Read Burst.", true);
+        return;
+      }
+      const cycles = Number(el("dos-cycles")?.value || 8);
+      const data = (el("dos-payload")?.value || "01").trim() || "01";
+      const modeLabel = el("dos-mode")?.options[el("dos-mode").selectedIndex]?.textContent || mode;
+      openDosConfirm({
+        mode,
+        modeLabel,
+        address: target,
+        uuid,
+        cycles,
+        interval_ms: 0,
+        data,
+        encoding: "hex",
+        response: false,
+      });
+    };
+  }
   el("radar-search").oninput = () => renderWidsSnapshot(currentWidsSnapshot);
   el("radar-filter").onchange = () => renderWidsSnapshot(currentWidsSnapshot);
 
@@ -1622,6 +1871,54 @@ async function init() {
     if (evt.key === "Escape") closeAllModals();
   });
 
+  if (el("btn-new-session")) {
+    el("btn-new-session").onclick = async () => {
+      const btn = el("btn-new-session");
+      setBusy(btn, true, "Đang tạo...");
+      try {
+        const res = await apiPost("/api/session/reset");
+        const st = res.status;
+        currentSessionSource = st.session_source || "empty";
+        scannedDevices = [];
+        selectedScanAddress = null;
+        pendingWrite = null;
+        widsAdvHistory.fill(0);
+        widsAttHistory.fill(0);
+
+        selectDissectDevice(null);
+        const dissectPane = el("dissect-pane");
+        if (dissectPane) {
+          dissectPane.className = "scroll-box tall empty-state";
+          dissectPane.textContent =
+            "Chọn một thiết bị bên trái để xem chi tiết loại địa chỉ MAC (RPA/NRPA/Static), GAP Flags, Vendor ID, khoảng cách TX Power, Raw AD Sections và điểm phơi nhiễm quyền riêng tư.";
+        }
+        renderGattReport({}, st.gatt_session);
+        const diffBox = el("gatt-diff-box");
+        if (diffBox) {
+          diffBox.className = "scroll-box short empty-state";
+          diffBox.textContent =
+            "Lưu 2 bản chụp (trước và sau khi sửa bảo mật) để xem bảng đối chiếu thay đổi quyền truy cập.";
+        }
+        const dosBox = el("dos-result-box");
+        if (dosBox) {
+          dosBox.textContent =
+            "Kết nối thiết bị ở Tab 2 rồi chạy kiểm thử chịu tải; kết quả và cảnh báo IDS sẽ cập nhật đồng bộ.";
+        }
+        renderSnapshotDropdowns(st.snapshots);
+        renderReplaySessionsDropdown(st.recorded_sessions);
+        renderWidsSnapshot(st.wids);
+        updateHeaderStatus(st);
+        const sid = String(st.session?.session_id || "").slice(0, 8);
+        setBanner("scan-banner", `Đã tạo phiên mới (${sid}). Sẵn sàng quét thiết bị BLE hoặc Nạp Demo.`);
+        setBanner("gatt-banner", "Phiên mới đã sẵn sàng. Chọn thiết bị kết nối được ở Tab 1 rồi bấm 'GATT audit'.");
+        setBanner("wids-banner", "Đã đặt lại giám sát BLE cho phiên mới.");
+      } catch (err) {
+        setBanner("scan-banner", `Lỗi tạo phiên mới: ${err.message}`, true);
+      } finally {
+        setBusy(btn, false, "Phiên mới");
+      }
+    };
+  }
   el("btn-open-hex").onclick = () => openHexModal("");
   el("btn-run-hex").onclick = () => runHexInspect(el("hex-input-box").value);
   el("btn-windows-bonded").onclick = openBondedModal;
@@ -1639,6 +1936,7 @@ async function init() {
     try {
       const res = await apiPost("/api/demo/load");
       const st = res.status;
+      currentSessionSource = st.session_source || "demo";
       scannedDevices = st.devices || [];
       renderScannedList();
       if (scannedDevices.length > 0) selectDissectDevice(scannedDevices[0].address);
@@ -1647,7 +1945,10 @@ async function init() {
       }
       renderWidsSnapshot(st.wids);
       updateHeaderStatus(st);
-      setBanner("scan-banner", "Đã nạp Demo. Dữ liệu là mẫu giả lập, không phải thiết bị thật.");
+      setBanner(
+        "scan-banner",
+        "Đã nạp Demo (mẫu giả lập). Bấm 'GATT audit' trên Lab Sensor hoặc mở Tab 2 và Tab 3 để xem kết quả mẫu."
+      );
     } catch (err) {
       setBanner("scan-banner", `Lỗi nạp Demo: ${err.message}`, true);
     } finally {
@@ -1661,6 +1962,7 @@ async function init() {
       const parsed = JSON.parse(await file.text());
       const res = await apiPost("/api/import/json", { payload: parsed });
       const st = res.status;
+      currentSessionSource = st.session_source || "import";
       scannedDevices = st.devices || [];
       renderScannedList();
       if (scannedDevices.length > 0) selectDissectDevice(scannedDevices[0].address);
@@ -1684,7 +1986,17 @@ async function init() {
     setWorkflowStep("Bước 1 - Đang quét Advertisement BLE");
     setBanner("scan-banner", `Đang quét Advertisement BLE (${duration}s)...`);
     try {
+      const previousSource = currentSessionSource;
       const res = await apiPost("/api/scan", { duration, scanning_mode: scanningMode });
+      currentSessionSource = "live";
+      if (previousSource === "demo" || previousSource === "import") {
+        if (!currentGattSession?.connected) {
+          renderGattReport({}, { connected: false });
+          setBanner("gatt-banner", "Đã chuyển sang quét thiết bị thật. Chọn thiết bị ở Tab 1 để kiểm toán GATT.");
+        }
+        widsAdvHistory.fill(0);
+        widsAttHistory.fill(0);
+      }
       scannedDevices = res.devices || [];
       renderScannedList();
       if (scannedDevices.length > 0) {
@@ -1701,6 +2013,17 @@ async function init() {
       setBusy(btn, false, "Quét Advertisement BLE");
     }
   };
+
+  if (el("btn-gatt-refresh")) {
+    el("btn-gatt-refresh").onclick = async () => {
+      const target = currentGattReport?.address || currentGattSession?.address;
+      if (!target || currentSessionSource !== "live") {
+        setBanner("gatt-banner", "Cần quét và chọn một thiết bị BLE thật trước khi làm mới GATT.", true);
+        return;
+      }
+      await inspectDevice(target, { forceUncached: true });
+    };
+  }
 
   el("btn-gatt-pair").onclick = async () => {
     const btn = el("btn-gatt-pair");
@@ -1777,6 +2100,7 @@ async function init() {
   el("btn-wids-reset").onclick = async () => {
     const snap = await apiPost("/api/wids/reset");
     widsAdvHistory.fill(0);
+    widsAttHistory.fill(0);
     renderWidsSnapshot(snap);
       setBanner("wids-banner", "Đã xóa bộ đếm và danh sách cảnh báo BLE.");
   };
@@ -1872,6 +2196,7 @@ async function init() {
     try {
       const res = await apiPost("/api/wids/replay", { filename });
       widsAdvHistory.fill(0);
+      widsAttHistory.fill(0);
       renderWidsSnapshot(res.snapshot);
       setBanner("wids-banner", `Đã phát lại dữ liệu từ ${res.filename} (${res.events_loaded} sự kiện).`);
     } catch (err) {
@@ -1968,6 +2293,7 @@ async function init() {
         renderNotifyStream(msg.gatt_session);
         if (wasConn !== nowConn) {
           renderGattTreeFiltered();
+          updateDosButtonState();
         }
       }
       if (msg.wids) {

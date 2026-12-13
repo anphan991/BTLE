@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import io
 from pathlib import Path
@@ -15,9 +16,11 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from ble_core.audit import AuditTrail  # noqa: E402
 from web_ui.app import (  # noqa: E402
     HexInspectRequest,
     ImportJsonRequest,
+    InspectRequest,
     RealBleOrchestrator,
     RecordStartRequest,
     app,
@@ -26,9 +29,11 @@ from web_ui.app import (  # noqa: E402
     api_export_json,
     api_export_markdown,
     api_export_report,
+    api_gatt_inspect,
     api_hex_inspect,
     api_import_json,
     api_demo_load,
+    api_session_reset,
     api_status,
     api_wids_record_start,
     api_wids_record_stop,
@@ -61,10 +66,10 @@ def run() -> int:
             sessions_dir=tmp_path / "sessions",
         )
         app.state.orch = orchestrator
-        return _run_smoke(tmp_path, orchestrator)
+        return _run_smoke(orchestrator)
 
 
-def _run_smoke(_tmp_path: Path, orchestrator: RealBleOrchestrator) -> int:
+def _run_smoke(orchestrator: RealBleOrchestrator) -> int:
     try:
         html = (ROOT_DIR / "web_ui" / "static" / "index.html").read_text(encoding="utf-8")
         js = (ROOT_DIR / "web_ui" / "static" / "app.js").read_text(encoding="utf-8")
@@ -72,15 +77,19 @@ def _run_smoke(_tmp_path: Path, orchestrator: RealBleOrchestrator) -> int:
         report_template = (ROOT_DIR / "reports" / "template.html").read_text(encoding="utf-8")
         assert "BTLE Security Auditor" in html
         assert "btn-load-demo" in html and "modal-write-confirm" in html and "badge-session" in html
+        assert "btn-new-session" in html and "/api/session/reset" in js
+        assert "btn-gatt-refresh" in html and "chk-uncached-services" in html
         assert "gatt-event-box" in html
         assert "Giám sát Advertisement BLE (WIDS-Lite)" in html
         assert "Bắt đầu ghi" in html
         assert "btn-download-capture" in html
         assert "btn-simulate-injection" in html
+        assert "btn-run-dos" in html and "findings-filter" in html
         assert "wids-packet-list" in html and "modal-packet-detail" in html
         assert "&" not in html and "·" not in html and "—" not in html
         assert "/api/hex/inspect" in js
         assert "/api/wids/injection/simulate" in js
+        assert "/api/gatt/dos" in js and "openDosConfirm" in js
         assert "/api/wids/alerts/" in js and "Xem bằng chứng gói" in js
         assert "formatErrorDetail" in js and "label: _displayLabel" in js
         assert "/api/demo/load" in js and "btn-write-confirm" in js
@@ -117,6 +126,19 @@ def _run_smoke(_tmp_path: Path, orchestrator: RealBleOrchestrator) -> int:
         assert demo["status"]["session"]["source"] == "demo"
         assert demo["status"]["session"]["audit_event_count"] >= 1
         assert demo["status"]["wids"]["total_devices_seen"] >= 2
+        assert any(
+            f["finding_id"] == "REAL-GATT-DEFAULT-SETTINGS"
+            for f in demo["status"]["inspected"]["findings"]
+        )
+        assert any(
+            a["rule_id"] == "GATT_CONNECTION_FLOOD_DOS"
+            for a in demo["status"]["wids"]["alerts"]
+        )
+        demo_inspect = call_without_event_loop(
+            api_gatt_inspect(InspectRequest(address="C0:11:22:33:44:55"))
+        )
+        assert demo_inspect["address"] == "C0:11:22:33:44:55"
+        assert demo_inspect["summary"]["services"] == 2
 
         current = call_without_event_loop(api_status())
         assert len(current["devices"]) == 2
@@ -156,6 +178,8 @@ def _run_smoke(_tmp_path: Path, orchestrator: RealBleOrchestrator) -> int:
             for route in app.routes
         )
         assert any(getattr(route, "path", "") == "/api/wids/injection/simulate" for route in app.routes)
+        assert any(getattr(route, "path", "") == "/api/gatt/dos" for route in app.routes)
+        assert any(getattr(route, "path", "") == "/api/session/reset" for route in app.routes)
         assert any(getattr(route, "path", "") == "/api/wids/packets" for route in app.routes)
         assert any(getattr(route, "path", "") == "/api/wids/packets/{packet_id}" for route in app.routes)
         assert any(getattr(route, "path", "") == "/api/wids/alerts/{alert_id}/triage" for route in app.routes)
@@ -178,6 +202,13 @@ def _run_smoke(_tmp_path: Path, orchestrator: RealBleOrchestrator) -> int:
             assert manifest["privacy_safe"] is True
             assert manifest["capture_verification"] == "VERIFIED"
             assert set(manifest["file_hashes"]) == set(manifest["files"]) - {"manifest.json"}
+
+        old_session_id = orchestrator.audit.session_id
+        reset_payload = asyncio.run(api_session_reset())
+        assert reset_payload["reset"] is True
+        assert reset_payload["status"]["session_source"] == "empty"
+        assert reset_payload["status"]["devices"] == []
+        assert reset_payload["status"]["session"]["session_id"] != old_session_id
 
         print("WEB_UI_SMOKE_PASS")
         print("  transport       = direct application calls")

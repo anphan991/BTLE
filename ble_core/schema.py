@@ -103,6 +103,7 @@ def normalize_finding(finding: dict[str, Any], *, source: str = "live") -> dict[
             "REAL-GATT-WRITABLE-SURFACE",
             "REAL-GATT-WRITE-WITHOUT-RESPONSE",
             "REAL-GATT-UNAUTHENTICATED-NOTIFY",
+            "REAL-GATT-DEFAULT-SETTINGS",
         }:
             result["confidence"] = "MEDIUM"
         else:
@@ -119,6 +120,7 @@ def normalize_finding(finding: dict[str, Any], *, source: str = "live") -> dict[
                 "REAL-GATT-WRITABLE-SURFACE",
                 "REAL-GATT-WRITE-WITHOUT-RESPONSE",
                 "REAL-GATT-UNAUTHENTICATED-NOTIFY",
+                "REAL-GATT-DEFAULT-SETTINGS",
             }
             else "INFERRED_FROM_PROPERTIES"
         )

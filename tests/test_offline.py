@@ -32,8 +32,15 @@ from ble_core.validation import (
 )
 from blue_team_wids.real_air_wids import RealAirWidsConfig, RealAirWidsMonitor
 from mcp_server.ble_mcp_server import ble_write_characteristic, mcp
-from red_team.gatt_session import GattSessionManager
-from red_team.real_ble_auditor import parse_write_payload, write_gatt_characteristic_once
+from red_team.gatt_session import GattSessionManager  # noqa: E402
+from red_team.real_ble_auditor import (  # noqa: E402
+    build_winrt_client_kwargs,
+    detect_default_device_name,
+    enumerate_and_audit_client,
+    is_default_credential_value,
+    parse_write_payload,
+    write_gatt_characteristic_once,
+)
 from reports.generator import render_security_report
 from web_ui.app import (
     CharWriteRequest,
@@ -600,6 +607,222 @@ class OfflineRegressionTests(unittest.TestCase):
             windows_bonded.WINDOWS_WINRT_AVAILABLE = original
         self.assertFalse(result["available"])
         self.assertEqual(result["devices"], [])
+        self.assertEqual(build_winrt_client_kwargs(None), {})
+        self.assertEqual(
+            build_winrt_client_kwargs({"address_info": {"winrt_type": "RANDOM"}}),
+            {"address_type": "random"},
+        )
+        self.assertEqual(
+            build_winrt_client_kwargs({"address_info": {"winrt_type": "RANDOM"}}, uncached=True),
+            {"use_cached_services": False, "address_type": "random"},
+        )
+
+    def test_default_settings_detection_and_grade_impact(self) -> None:
+        self.assertEqual(detect_default_device_name("Nordic_UART_Lab", "AA:BB:CC:DD:EE:01"), "nordic")
+        self.assertIsNone(detect_default_device_name("Living Room Lamp", "AA:BB:CC:DD:EE:01"))
+        self.assertTrue(is_default_credential_value("1234"))
+        self.assertTrue(is_default_credential_value("PIN:0000"))
+        self.assertFalse(is_default_credential_value("x9K!mQ72"))
+
+        class _FakeChar:
+            def __init__(self, uuid: str, handle: int, properties: list[str], value: bytes) -> None:
+                self.uuid = uuid
+                self.handle = handle
+                self.properties = properties
+                self.descriptors = []
+                self._value = value
+
+        class _FakeService:
+            def __init__(self, uuid: str, handle: int, characteristics: list[_FakeChar]) -> None:
+                self.uuid = uuid
+                self.handle = handle
+                self.characteristics = characteristics
+
+        class _FakeClient:
+            def __init__(self) -> None:
+                self.name = "Nordic_UART_Lab"
+                self.mtu_size = 247
+                self.is_paired = False
+                self.is_encrypted = False
+                self.is_authenticated = False
+                self._char_pin = _FakeChar(
+                    "0000fff1-0000-1000-8000-00805f9b34fb",
+                    0x0021,
+                    ["read", "write"],
+                    b"1234",
+                )
+                self.services = [
+                    _FakeService(
+                        "0000fff0-0000-1000-8000-00805f9b34fb",
+                        0x0020,
+                        [self._char_pin],
+                    )
+                ]
+
+            async def read_gatt_char(self, char: _FakeChar) -> bytes:
+                return char._value
+
+        report = asyncio.run(
+            enumerate_and_audit_client(
+                _FakeClient(),
+                "F0:11:22:33:44:55",
+                read_chars=True,
+            )
+        )
+
+        default_findings = [
+            item
+            for item in report["findings"]
+            if item["finding_id"] == "REAL-GATT-DEFAULT-SETTINGS"
+        ]
+        self.assertEqual(len(default_findings), 1)
+        self.assertEqual(default_findings[0]["severity"], "HIGH")
+        self.assertEqual(default_findings[0]["verification"], "VERIFIED")
+        self.assertLess(report["security_grade"]["score"], 90)
+        self.assertTrue(
+            any("Cấu hình mặc định" in row["reason"] for row in report["security_grade"]["breakdown"])
+        )
+
+    def test_dos_probes_require_auth_and_trigger_ids_alerts(self) -> None:
+        manager = GattSessionManager()
+        with self.assertRaises(PermissionError):
+            asyncio.run(
+                manager.probe_connection_flood("AA:BB:CC:DD:EE:FF", authorized=False)
+            )
+
+        with self.assertRaises(PermissionError):
+            asyncio.run(
+                manager.probe_write_burst(
+                    "0000fff1-0000-1000-8000-00805f9b34fb",
+                    b"\x01",
+                    authorized=False,
+                )
+            )
+
+        class _DroppingClient:
+            def __init__(self) -> None:
+                self.is_connected = True
+                self.writes = 0
+
+            async def write_gatt_char(self, _uuid: str, _payload: bytes, response: bool = False) -> None:
+                self.writes += 1
+                if self.writes >= 3:
+                    self.is_connected = False
+                    raise RuntimeError("Disconnected by peripheral under write burst")
+
+        manager.address = "F0:00:00:00:00:77"
+        manager.name = "Lab Lock"
+        manager._client = _DroppingClient()
+        manager.connected = True
+        burst_result = asyncio.run(
+            manager.probe_write_burst(
+                "0000fff1-0000-1000-8000-00805f9b34fb",
+                b"\x01",
+                count=6,
+                response=False,
+                authorized=True,
+            )
+        )
+        self.assertTrue(burst_result["dropped"])
+        self.assertEqual(burst_result["succeeded"], 2)
+        self.assertEqual(burst_result["failed"], 1)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            monitor = RealAirWidsMonitor(
+                whitelist_path=Path(tmp) / "whitelist.json",
+                sessions_dir=Path(tmp) / "sessions",
+            )
+            alerts = monitor.ingest_host_dos_telemetry(
+                event_type="connection_flood",
+                address="F0:00:00:00:00:77",
+                name="Lab Lock",
+                attempts=10,
+                succeeded=3,
+                failed=7,
+                dropped=True,
+                window_duration_s=1.5,
+            )
+            self.assertEqual(len(alerts), 1)
+            self.assertEqual(alerts[0].rule_id, "GATT_CONNECTION_FLOOD_DOS")
+            self.assertEqual(alerts[0].severity, "CRITICAL")
+            snap = monitor.get_snapshot()
+            self.assertGreater(snap["att_pps"], 0.0)
+
+            sim_dos = monitor.simulate_packet_injection(
+                scenario="dos",
+                address="F0:00:00:00:00:88",
+                name="Lab DoS Target",
+                vendor="Lab Simulator",
+                rssi=-48,
+                count=5,
+                interval_ms=50,
+            )
+            self.assertTrue(sim_dos["simulation_only"])
+            self.assertFalse(sim_dos["transmitted"])
+            self.assertTrue(
+                any(item["rule_id"] == "GATT_CONNECTION_FLOOD_DOS" for item in sim_dos["alerts"])
+            )
+
+    def test_demo_inspect_returns_preloaded_report_without_bluetooth(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            orch = RealBleOrchestrator()
+            orch.audit = AuditTrail(Path(tmp))
+            orch.air_wids.sessions_dir = Path(tmp) / "sessions"
+            demo = orch.load_demo_fixtures()
+            self.assertEqual(demo["status"]["inspected"]["summary"]["services"], 2)
+            self.assertEqual(demo["status"]["inspected"]["summary"]["characteristics"], 3)
+
+            inspected = asyncio.run(orch.run_inspect("C0:11:22:33:44:55", True, True))
+            self.assertEqual(inspected["address"], "C0:11:22:33:44:55")
+            self.assertTrue(
+                any(f["finding_id"] == "REAL-GATT-DEFAULT-SETTINGS" for f in inspected["findings"])
+            )
+
+            with self.assertRaises(RuntimeError):
+                asyncio.run(orch.run_inspect("52:00:00:00:00:02", True, True))
+
+            old_session_id = orch.audit.session_id
+            reset_res = asyncio.run(orch.reset_session())
+            self.assertTrue(reset_res["reset"])
+            self.assertEqual(orch.session_source, "empty")
+            self.assertEqual(orch.scanned_devices, [])
+            self.assertEqual(orch.gatt_session.last_report, {})
+            self.assertFalse(orch.air_wids.replay_mode)
+            self.assertNotEqual(orch.audit.session_id, old_session_id)
+
+            orch.session_source = "live"
+            orch.scanned_devices = [{"address": "6B:60:09:DC:BB:77", "name": "Test"}]
+            orch.gatt_session.connected = False
+            with self.assertRaises(PermissionError):
+                orch.authorize_gatt_write_scope("6B:60:09:DC:BB:77", mode="write")
+            flood_scope = orch.authorize_gatt_write_scope(
+                "6B:60:09:DC:BB:77", mode="connection_flood"
+            )
+            self.assertFalse(
+                orch.consume_gatt_write_scope(
+                    "6B:60:09:DC:BB:77", flood_scope["scope_token"], mode="write"
+                )
+            )
+            flood_scope2 = orch.authorize_gatt_write_scope(
+                "6B:60:09:DC:BB:77", mode="connection_flood"
+            )
+            self.assertTrue(
+                orch.consume_gatt_write_scope(
+                    "6B:60:09:DC:BB:77",
+                    flood_scope2["scope_token"],
+                    mode="connection_flood",
+                )
+            )
+            orch.gatt_session.last_report = {"address": "6B:60:09:DC:BB:77"}
+            orch.gatt_session.address = "6B:60:09:DC:BB:77"
+            burst_scope = orch.authorize_gatt_write_scope(
+                "6B:60:09:DC:BB:77", mode="write_flood"
+            )
+            self.assertTrue(
+                orch.consume_gatt_write_scope(
+                    "6B:60:09:DC:BB:77", burst_scope["scope_token"], mode="write_flood"
+                )
+            )
 
     def test_websocket_origin_validation_allows_any_loopback_port(self) -> None:
         token = "ws-secret-token"

@@ -65,7 +65,85 @@ OTA_SERVICE_UUIDS = {
     "00010203-0405-0607-0809-0a0b0c0d1912",  # Telink BLE OTA
     "0000d0ff-3c17-d293-8e48-14fe2e4da212",  # Realtek BLE OTA
 }
+DEFAULT_CONFIG_SERVICE_UUIDS = OTA_SERVICE_UUIDS | {
+    "6e400001-b5a3-f393-e0a9-e50e24dcca9e",  # Nordic UART Service (NUS)
+    "0000fff0-0000-1000-8000-00805f9b34fb",  # Vendor Default Config (0xFFF0)
+    "0000ffe0-0000-1000-8000-00805f9b34fb",  # HM-10 / Serial Default UART (0xFFE0)
+    "00001815-0000-1000-8000-00805f9b34fb",  # Automation IO
+    "0000fff6-0000-1000-8000-00805f9b34fb",  # Matter Commissioning
+}
+DEFAULT_DEVICE_NAME_MARKERS = (
+    "nordic",
+    "nrf5",
+    "esp32",
+    "esp_ble",
+    "hmsoft",
+    "hm-10",
+    "hc-08",
+    "jdy-",
+    "at-09",
+    "cc254",
+    "bt-05",
+    "arduino",
+    "adafruit",
+    "lightblue",
+    "ble_peripheral",
+    "my_ble",
+    "smartlock_demo",
+    "test_ble",
+    "default",
+    "blank",
+)
+DEFAULT_SECRET_VALUES = frozenset(
+    {
+        "0000",
+        "1234",
+        "12345",
+        "123456",
+        "000000",
+        "111111",
+        "888888",
+        "admin",
+        "password",
+        "default",
+        "root",
+        "guest",
+        "test",
+        "pass",
+        "pass123",
+        "12345678",
+    }
+)
 HID_SERVICE_UUID = "00001812-0000-1000-8000-00805f9b34fb"
+
+
+def detect_default_device_name(name: str, address: str = "") -> str | None:
+    """Return matched factory/module default name marker if device keeps an unchanged lab/module name."""
+    cleaned = (name or "").strip()
+    if not cleaned or (address and cleaned.upper() == address.strip().upper()):
+        return None
+    low = cleaned.lower()
+    if low in {"<unnamed>", "<unnamed ble device>", "unknown"}:
+        return cleaned
+    for marker in DEFAULT_DEVICE_NAME_MARKERS:
+        if low == marker or low.startswith(marker) or f" {marker}" in low or f"_{marker}" in low:
+            return marker
+    return None
+
+
+def is_default_credential_value(text: str) -> bool:
+    """Detect common factory/weak default PINs, passwords, or key=default strings."""
+    cleaned = (text or "").strip().lower()
+    if not cleaned:
+        return False
+    if cleaned in DEFAULT_SECRET_VALUES:
+        return True
+    for sep in (":", "="):
+        if sep in cleaned:
+            key, _, val = cleaned.partition(sep)
+            if any(kw in key for kw in SENSITIVE_KEYWORDS) and val.strip() in DEFAULT_SECRET_VALUES:
+                return True
+    return False
 
 
 class BluetoothUnavailableError(RuntimeError):
@@ -136,9 +214,15 @@ def decode_gatt_value(raw: bytes, uuid_str: str = "") -> dict[str, Any]:
     }
 
 
-def build_winrt_client_kwargs(adv_info: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Build WinRT BleakClient options using known address_type and disabling stale GATT cache."""
-    winrt_args: dict[str, Any] = {"use_cached_services": False}
+def build_winrt_client_kwargs(
+    adv_info: dict[str, Any] | None = None,
+    *,
+    uncached: bool = False,
+) -> dict[str, Any]:
+    """Build WinRT BleakClient options using known address_type and optional uncached refresh."""
+    winrt_args: dict[str, Any] = {}
+    if uncached:
+        winrt_args["use_cached_services"] = False
     if adv_info:
         winrt_type = str((adv_info.get("address_info") or {}).get("winrt_type") or "").upper()
         if winrt_type == "PUBLIC":
@@ -196,9 +280,7 @@ async def read_gatt_characteristic_once(
     address = validate_target(address)
     char_uuid = validate_uuid(char_uuid)
     try:
-        async with BleakClient(
-            address, timeout=timeout_s, winrt={"use_cached_services": False}
-        ) as client:
+        async with BleakClient(address, timeout=timeout_s) as client:
             raw = await asyncio.wait_for(
                 client.read_gatt_char(char_uuid), timeout=4.0
             )
@@ -244,9 +326,7 @@ async def write_gatt_characteristic_once(
     require_configured_write_scope(address)
     payload = validate_payload_size(payload)
     try:
-        async with BleakClient(
-            address, timeout=timeout_s, winrt={"use_cached_services": False}
-        ) as client:
+        async with BleakClient(address, timeout=timeout_s) as client:
             try:
                 await asyncio.wait_for(
                     client.write_gatt_char(char_uuid, payload, response=response),
@@ -376,6 +456,11 @@ async def enumerate_and_audit_client(
         and security_context["encrypted"] is False
     )
 
+    default_name_marker = detect_default_device_name(device_name, address)
+    default_name_char_writable = False
+    default_writable_configs: list[dict[str, str]] = []
+    default_secret_chars: list[dict[str, str]] = []
+
     for service in client.services:
         counts["services"] += 1
         svc_uuid = str(service.uuid)
@@ -473,6 +558,24 @@ async def enumerate_and_audit_client(
                     )
 
                     lower_preview = decoded["preview"].lower()
+                    if char_uuid.lower() == "00002a00-0000-1000-8000-00805f9b34fb":
+                        char_default_marker = detect_default_device_name(decoded["preview"], address)
+                        if char_default_marker and not default_name_marker:
+                            default_name_marker = char_default_marker
+                    if (
+                        not link_encrypted
+                        and svc_lower not in STANDARD_SYSTEM_UUIDS
+                        and decoded["is_ascii"]
+                        and is_default_credential_value(decoded["preview"])
+                    ):
+                        default_secret_chars.append(
+                            {
+                                "uuid": char_uuid,
+                                "label": char_label,
+                                "service": svc_label,
+                                "value_len": str(decoded["length"]),
+                            }
+                        )
                     if (
                         not link_encrypted
                         and
@@ -543,6 +646,28 @@ async def enumerate_and_audit_client(
                             "length": 0,
                         }
                     )
+
+            if (
+                char_uuid.lower() == "00002a00-0000-1000-8000-00805f9b34fb"
+                and ("write" in props or "write-without-response" in props)
+                and not link_encrypted
+            ):
+                default_name_char_writable = True
+
+            if (
+                not link_encrypted
+                and svc_lower in DEFAULT_CONFIG_SERVICE_UUIDS
+                and ("write" in props or "write-without-response" in props)
+            ):
+                default_writable_configs.append(
+                    {
+                        "uuid": char_uuid,
+                        "label": char_label,
+                        "service": svc_label,
+                        "service_uuid": svc_uuid,
+                        "props": ", ".join(props),
+                    }
+                )
 
             if svc_lower not in STANDARD_SYSTEM_UUIDS and (
                 "write" in props or "write-without-response" in props
@@ -625,6 +750,60 @@ async def enumerate_and_audit_client(
                 "label": svc_label,
                 "handle": hex(service.handle),
                 "characteristics": chars_out,
+            }
+        )
+
+    if (
+        default_secret_chars
+        or default_writable_configs
+        or default_name_char_writable
+        or (default_name_marker and counts["writable"] > 0)
+    ):
+        evidence_parts: list[str] = []
+        primary_uuid = ""
+        if default_secret_chars:
+            first_secret = default_secret_chars[0]
+            primary_uuid = first_secret["uuid"]
+            evidence_parts.append(
+                f"Đọc được giá trị mật khẩu/PIN mặc định trên {first_secret['label']} ({first_secret['service']})"
+            )
+        if default_writable_configs:
+            first_cfg = default_writable_configs[0]
+            primary_uuid = primary_uuid or first_cfg["uuid"]
+            evidence_parts.append(
+                f"Dịch vụ cấu hình/OTA mặc định '{first_cfg['service']}' mở quyền {first_cfg['props']} khi chưa mã hóa"
+            )
+        if default_name_char_writable:
+            primary_uuid = primary_uuid or "00002a00-0000-1000-8000-00805f9b34fb"
+            evidence_parts.append("Device Name (0x2A00) mở quyền Write không mã hóa")
+        if default_name_marker:
+            primary_uuid = primary_uuid or "00001800-0000-1000-8000-00805f9b34fb"
+            evidence_parts.append(
+                f"Tên quảng bá còn giữ mẫu mặc định '{device_name}' (marker '{default_name_marker}')"
+            )
+
+        has_ota_write = any(
+            item["service_uuid"].lower() in OTA_SERVICE_UUIDS
+            for item in default_writable_configs
+        )
+        is_high = bool(default_secret_chars or has_ota_write or (default_writable_configs and default_name_marker))
+        verification = (
+            "VERIFIED"
+            if (default_secret_chars and link_unprotected)
+            else ("OBSERVED" if (default_secret_chars or (default_name_marker and not default_writable_configs)) else "INFERRED_FROM_PROPERTIES")
+        )
+        confidence = "HIGH" if (default_secret_chars and link_unprotected) else "MEDIUM"
+        findings.append(
+            {
+                "finding_id": "REAL-GATT-DEFAULT-SETTINGS",
+                "title": "Default Settings / Factory Configuration Exposed",
+                "severity": "HIGH" if is_high else "MEDIUM",
+                "characteristic_uuid": primary_uuid,
+                "evidence": "; ".join(evidence_parts) + f"; link security context={security_context}.",
+                "impact": "Thiết bị giữ nguyên tên/PIN mặc định hoặc mở quyền Write trên dịch vụ DFU/OTA/Config chuẩn dễ bị chiếm quyền cấu hình.",
+                "remediation": "Đổi tên và thông số bí mật mặc định trước khi phát hành, khóa hoặc gỡ bỏ dịch vụ DFU/OTA/UART khi không sử dụng, và bật ghép đôi mã hóa có xác thực MITM.",
+                "confidence": confidence,
+                "verification": verification,
             }
         )
 

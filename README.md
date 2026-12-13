@@ -12,21 +12,26 @@
   `Content-Length` sai; snapshot ID không còn trùng; demo dùng thời gian hiện tại.
 
 
+- Bổ sung kiểm toán **Default Settings** (`REAL-GATT-DEFAULT-SETTINGS`, phát hiện tên mặc định, `0x2A00` mở ghi, dịch vụ `0xFFF0`/`0xFFE0`/OTA/DFU mở `Write` khi chưa mã hóa và PIN/mật khẩu mặc định) cùng bộ lọc `Cấu hình mặc định` ở Tab 2.
+- Bổ sung kiểm thử chịu tải **DoS** có kiểm soát (`connection_flood`, `write_flood`, `read_flood` ở CLI `dos`, API `POST /api/gatt/dos`, Tab 2 và kịch bản `dos` trong Lab Simulator) tự động kích hoạt cảnh báo IDS (`GATT_CONNECTION_FLOOD_DOS`, `GATT_WRITE_FLOOD_DOS`, `GATT_READ_FLOOD_DOS`) và chuỗi `ATT DoS/s` trên Tab 3.
+- Thêm nút **`Phiên mới`** (`/api/session/reset`), nút **`Làm mới GATT`** và tùy chọn **`Làm mới dịch vụ`** (`uncached`), tự nối lại GATT theo yêu cầu khi kiểm thử nhiều lần và tối ưu kết nối WinRT với thiết bị iOS/BLE thực tế.
+
 ## Tính năng chính
 1. **CLI Core (`scripts/real_ble_cli.py`)**
    * `scan`: Quét, phân loại `CONNECTABLE` vs `BEACON ONLY`, bóc tách Vendor/Flags/Address Type/Privacy Score.
-   * `enum` / `inspect`: Kết nối, liệt kê cây GATT Services/Characteristics/Descriptors, kiểm toán lỗ hổng không phá hủy.
+   * `enum` / `inspect`: Kết nối, liệt kê cây GATT Services/Characteristics/Descriptors, kiểm toán lỗ hổng không phá hủy (gồm Default Settings).
    * `read` / `write`: Đọc và kiểm chứng quyền ghi (`Unauthenticated Write` vs `Insufficient Authentication`) theo UTF-8 hoặc Hex.
-   * `monitor`: Giám sát Advertisement BLE WIDS-Lite thời gian thực và xuất CSV.
+   * `dos`: Chạy kiểm thử chịu tải/DoS có kiểm soát (`connection_flood`, `write_flood`, `read_flood`) với allowlist `BTLE_ALLOWED_TARGETS` và `--authorized`.
+   * `monitor`: Giám sát Advertisement BLE WIDS-Lite và xuất CSV.
    * `dissect`: Bóc tách lại file scan JSON đã lưu mà không cần Bluetooth.
    * `capture-verify`: Kiểm tra offline schema, thứ tự packet và SHA-256 hash chain của file `.jsonl`.
    * Hỗ trợ xuất kết quả qua `-f / --format` (`table`, `json`, `markdown`) và `-o / --output`; `--version` in phiên bản hiện tại.
 
 2. **Web UI SOC Dashboard (`web_ui/` - FastAPI + WebSocket)**
+   * **Header điều khiển nhanh:** **`Phiên mới`**, `Phân tích Hex`, `Thiết bị đã ghép đôi`, xuất **Báo cáo HTML**, **Markdown**, **JSON**, **CSV** và **Gói bằng chứng** (Evidence ZIP đã redaction).
    * **Tab 1 - `1. Quét và phân tích`:** Quét BLE thật, bóc tách gói quảng bá, nhập trực tiếp file `.json` xuất từ CLI (`Nạp JSON`) hoặc chạy phiên mẫu không cần Bluetooth (`Nạp Demo`).
-   * **Tab 2 - `2. GATT audit`:** Cây GATT tương tác, lọc theo quyền (`ALLOWED Reads`, `Writable`, `Notify`), Re-Read, Write Test kiểm tra phân quyền với one-time scope token, và Live Notify/Indicate Stream.
-   * **Tab 3 - `3. Giám sát BLE` (WIDS-Lite):** Giám sát Advertisement do adapter cung cấp, **Auto-Calibrate Baseline (8s)** chống cảnh báo giả, Whitelist Baseline, phát hiện chỉ báo HID/OTA, tracker, gom cụm MAC xoay vòng (`RPA`) theo dấu vân tay payload, Packet Capture (`.jsonl`), Packet Timeline, Packet Detail Inspector, Alert Triage, thống kê triage và **Verify Capture Integrity** offline.
-   * Xuất báo cáo từ header: **Báo cáo HTML**, **Markdown**, **JSON**, **CSV** và **Gói bằng chứng** (Evidence ZIP đã redaction).
+   * **Tab 2 - `2. GATT audit`:** Cây GATT tương tác, lọc phát hiện (`Cấu hình mặc định`, `Đọc hoặc Ghi trái phép`, `OTA / DFU / HID`), **`Làm mới GATT`**, tùy chọn **`Làm mới dịch vụ`**, Re-Read, Write Test với one-time scope token, kiểm thử chịu tải DoS 3 chế độ (`connection_flood`, `write_flood`, `read_flood`) và Live Notify/Indicate Stream.
+   * **Tab 3 - `3. Giám sát BLE` (WIDS-Lite):** Giám sát Advertisement do adapter cung cấp, **Auto-Calibrate Baseline (8s)**, Whitelist Baseline, phát hiện HID/OTA/Tracker, `WHITELIST_NAME_IMPERSONATION`, cảnh báo `GATT_*_DOS` + chuỗi `ATT DoS/s`, gom cụm MAC xoay vòng (`RPA`), Packet Capture (`.jsonl`), Packet Timeline, Packet Detail Inspector, Alert Triage, thống kê triage và **Xác minh toàn vẹn** offline.
 
 3. **Official MCP Server (`mcp_server/ble_mcp_server.py`)**
    * Kết nối trực tiếp với Claude Desktop / AI Agents qua `stdio` dùng cấu hình mẫu [claude_desktop_config.json.example](claude_desktop_config.json.example), cung cấp **11 tools**: `ble_scan_devices`, `ble_dissect_device`, `ble_enumerate_gatt`, `ble_read_characteristic`, `ble_write_characteristic`, `ble_audit_markdown_report`, `ble_air_wids_sweep`, `ble_compare_snapshots`, `ble_windows_bonded_audit`, `ble_verify_capture`, và `ble_hex_inspect`.
@@ -55,6 +60,7 @@ python scripts\real_ble_cli.py enum -m AA:BB:CC:DD:EE:FF -f markdown -o data\enu
 python scripts\real_ble_cli.py read -m AA:BB:CC:DD:EE:FF -u 00002a19-0000-1000-8000-00805f9b34fb
 $env:BTLE_ALLOWED_TARGETS = "AA:BB:CC:DD:EE:FF"
 python scripts\real_ble_cli.py write -m AA:BB:CC:DD:EE:FF -u <UUID> -d "TEST" --encoding utf8 --authorized
+python scripts\real_ble_cli.py dos -m AA:BB:CC:DD:EE:FF --mode connection_flood --count 8 --authorized
 python scripts\real_ble_cli.py monitor --duration 15 --csv captures\air_devices.csv
 python scripts\real_ble_cli.py dissect -i data\scan_result.json -f markdown
 python scripts\real_ble_cli.py capture-verify -i captures\sessions\air_<timestamp>.jsonl
@@ -69,10 +75,11 @@ Kiểm tra offline là mặc định và không cần bật Bluetooth:
 python scripts\verify_offline.py
 ```
 
-Offline suite hiện kiểm tra 21 nhóm regression, gồm schema, GATT Event
-Capture, Packet Capture hash chain, capture forensics, Lab Simulator, WIDS
-source filter, quy tắc mạo danh whitelist, tương quan RPA, WebSocket Origin và
-Alert Triage.
+Offline suite hiện kiểm tra **24 regression tests**, gồm schema, GATT Event
+Capture, Packet Capture hash chain, capture forensics, Default Settings, DoS
+probe & IDS telemetry, `Phiên mới` (`reset_session`), Lab Simulator (6 kịch bản),
+WIDS source filter, quy tắc mạo danh whitelist, tương quan RPA, Alert Triage,
+WebSocket loopback origin validation và MCP Server 11 tools/write-gate.
 
 Kiểm tra Web UI:
 
@@ -284,7 +291,7 @@ Trong tab `3. Giám sát BLE` có các view hỗ trợ phân tích và trình b�
 - Alert Triage: `NEW`, `REVIEWED`, `SUPPRESSED`, `TRUSTED`.
 - Alert statistics: số cảnh báo theo mức độ, rule và trạng thái triage.
 - `Xem bằng chứng gói`: mở packet liên quan trực tiếp từ alert.
-- `Xác minh capture`: kiểm tra hash chain trước khi replay hoặc chia sẻ.
+- `Xác minh toàn vẹn`: kiểm tra SHA-256 hash chain trước khi replay hoặc chia sẻ.
 
 WIDS còn có rule `WHITELIST_NAME_IMPERSONATION`: một MAC ngoài whitelist phát
 đúng tên hiển thị của thiết bị đã được đánh dấu tin cậy. Đây là chỉ báo mạo danh
