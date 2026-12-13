@@ -1,5 +1,3 @@
-"""FastAPI backend for the Vietnamese Laptop-Only BTLE Auditor, Dissector, Air WIDS - Forensics."""
-
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +10,7 @@ import secrets
 from pathlib import Path
 import time
 from typing import Any, Literal
+from urllib.parse import urlparse
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from bleak.backends.device import BLEDevice
@@ -247,16 +246,25 @@ class ImportJsonRequest(_RequestModel):
 class RealBleOrchestrator:
     """Coordinates built-in Laptop BLE scanning, interactive GATT sessions, and Air WIDS."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        audit_dir: Path | None = None,
+        whitelist_path: Path | None = None,
+        sessions_dir: Path | None = None,
+    ) -> None:
         self.gatt_session = GattSessionManager()
-        self.air_wids = RealAirWidsMonitor()
+        self.air_wids = RealAirWidsMonitor(
+            whitelist_path=whitelist_path,
+            sessions_dir=sessions_dir,
+        )
 
         self._scan_lock = asyncio.Lock()
         self.scanned_devices: list[dict[str, Any]] = []
         self._ble_device_cache: dict[str, BLEDevice] = {}
         self.watched_address: str | None = None
         self.session_source = "empty"
-        self.audit = AuditTrail()
+        self.audit = AuditTrail(root_dir=audit_dir)
         self.websocket_token = secrets.token_urlsafe(32)
         self._scope_tokens: dict[str, tuple[str, float]] = {}
         self.last_scan: dict[str, Any] = {
@@ -1293,26 +1301,44 @@ async def api_export_evidence() -> Response:
     )
 
 
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def is_allowed_ws_request(
+    *,
+    host: str | None,
+    origin: str | None,
+    token: str | None,
+    expected_token: str,
+) -> bool:
+    """Validate loopback host, matching origin on any loopback port, and session token."""
+    if not host or not origin or not token:
+        return False
+    if not secrets.compare_digest(token, expected_token):
+        return False
+    host_parsed = urlparse(f"http://{host}")
+    origin_parsed = urlparse(origin)
+    if origin_parsed.scheme not in {"http", "https"}:
+        return False
+    host_name = (host_parsed.hostname or "").lower()
+    origin_name = (origin_parsed.hostname or "").lower()
+    if host_name not in LOOPBACK_HOSTS or origin_name not in LOOPBACK_HOSTS:
+        return False
+    return origin_parsed.netloc.lower() == host_parsed.netloc.lower()
+
+
 @app.websocket("/ws/live")
 async def ws_live(websocket: WebSocket) -> None:
     orch = _orch(websocket)
     token = websocket.query_params.get("token")
     origin = websocket.headers.get("origin")
-    host = websocket.headers.get("host", "127.0.0.1:8000")
-    host_name = host.split(":", 1)[0].strip("[]").lower()
-    allowed_origins = {
-        "http://localhost:8000",
-        "http://127.0.0.1:8000",
-        "https://localhost:8000",
-        "https://127.0.0.1:8000",
-    }
-    if host_name not in {"localhost", "127.0.0.1", "::1"}:
-        await websocket.close(code=1008)
-        return
-    if not token or not secrets.compare_digest(token, orch.websocket_token):
-        await websocket.close(code=1008)
-        return
-    if not origin or origin not in allowed_origins:
+    host = websocket.headers.get("host")
+    if not is_allowed_ws_request(
+        host=host,
+        origin=origin,
+        token=token,
+        expected_token=orch.websocket_token,
+    ):
         await websocket.close(code=1008)
         return
     await websocket.accept()

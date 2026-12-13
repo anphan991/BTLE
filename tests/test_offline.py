@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 import tempfile
@@ -29,10 +30,18 @@ from ble_core.validation import (
     redact_evidence,
 )
 from blue_team_wids.real_air_wids import RealAirWidsConfig, RealAirWidsMonitor
+from mcp_server.ble_mcp_server import ble_write_characteristic, mcp
 from red_team.gatt_session import GattSessionManager
 from red_team.real_ble_auditor import parse_write_payload, write_gatt_characteristic_once
 from reports.generator import render_security_report
-from web_ui.app import CharWriteRequest, ImportJsonRequest, RealBleOrchestrator, ReplayRequest, _session_export_payload
+from web_ui.app import (
+    CharWriteRequest,
+    ImportJsonRequest,
+    RealBleOrchestrator,
+    ReplayRequest,
+    _session_export_payload,
+    is_allowed_ws_request,
+)
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -134,22 +143,28 @@ class OfflineRegressionTests(unittest.TestCase):
         self.assertEqual(redacted["notify_events"][0]["hex"], "[redacted]")
 
     def test_web_scope_token_is_one_time_and_not_exported(self) -> None:
-        orchestrator = RealBleOrchestrator()
-        orchestrator.gatt_session.connected = True
-        orchestrator.gatt_session.address = "AA:BB:CC:DD:EE:FF"
-        scope = orchestrator.authorize_gatt_write_scope("AA:BB:CC:DD:EE:FF")
-        self.assertTrue(
-            orchestrator.consume_gatt_write_scope(
-                "AA:BB:CC:DD:EE:FF", scope["scope_token"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orchestrator = RealBleOrchestrator(
+                audit_dir=tmp_path / "audit",
+                whitelist_path=tmp_path / "whitelist.json",
+                sessions_dir=tmp_path / "sessions",
             )
-        )
-        self.assertFalse(
-            orchestrator.consume_gatt_write_scope(
-                "AA:BB:CC:DD:EE:FF", scope["scope_token"]
+            orchestrator.gatt_session.connected = True
+            orchestrator.gatt_session.address = "AA:BB:CC:DD:EE:FF"
+            scope = orchestrator.authorize_gatt_write_scope("AA:BB:CC:DD:EE:FF")
+            self.assertTrue(
+                orchestrator.consume_gatt_write_scope(
+                    "AA:BB:CC:DD:EE:FF", scope["scope_token"]
+                )
             )
-        )
-        exported = _session_export_payload(orchestrator)
-        self.assertNotIn(orchestrator.websocket_token, json.dumps(exported))
+            self.assertFalse(
+                orchestrator.consume_gatt_write_scope(
+                    "AA:BB:CC:DD:EE:FF", scope["scope_token"]
+                )
+            )
+            exported = _session_export_payload(orchestrator)
+            self.assertNotIn(orchestrator.websocket_token, json.dumps(exported))
 
     def test_golden_scan_and_gatt_summaries_are_reproducible(self) -> None:
         scan = load_json(FIXTURES_DIR / "scan" / "scan_sample.json")
@@ -404,6 +419,75 @@ class OfflineRegressionTests(unittest.TestCase):
             windows_bonded.WINDOWS_WINRT_AVAILABLE = original
         self.assertFalse(result["available"])
         self.assertEqual(result["devices"], [])
+
+    def test_websocket_origin_validation_allows_any_loopback_port(self) -> None:
+        token = "ws-secret-token"
+        self.assertTrue(
+            is_allowed_ws_request(
+                host="127.0.0.1:8000",
+                origin="http://127.0.0.1:8000",
+                token=token,
+                expected_token=token,
+            )
+        )
+        self.assertTrue(
+            is_allowed_ws_request(
+                host="localhost:8001",
+                origin="http://localhost:8001",
+                token=token,
+                expected_token=token,
+            )
+        )
+        self.assertFalse(
+            is_allowed_ws_request(
+                host="127.0.0.1:8001",
+                origin="http://127.0.0.1:8000",
+                token=token,
+                expected_token=token,
+            )
+        )
+        self.assertFalse(
+            is_allowed_ws_request(
+                host="192.168.1.10:8000",
+                origin="http://192.168.1.10:8000",
+                token=token,
+                expected_token=token,
+            )
+        )
+        self.assertFalse(
+            is_allowed_ws_request(
+                host="127.0.0.1:8000",
+                origin="http://127.0.0.1:8000",
+                token="wrong",
+                expected_token=token,
+            )
+        )
+
+    def test_mcp_server_registers_nine_tools_and_enforces_write_gate(self) -> None:
+        tools = {tool.name for tool in asyncio.run(mcp.list_tools())}
+        self.assertEqual(
+            tools,
+            {
+                "ble_scan_devices",
+                "ble_dissect_device",
+                "ble_enumerate_gatt",
+                "ble_read_characteristic",
+                "ble_write_characteristic",
+                "ble_audit_markdown_report",
+                "ble_air_wids_sweep",
+                "ble_compare_snapshots",
+                "ble_windows_bonded_audit",
+            },
+        )
+        with self.assertRaises(PermissionError):
+            asyncio.run(
+                ble_write_characteristic(
+                    address="AA:BB:CC:DD:EE:FF",
+                    characteristic_uuid="00002a00-0000-1000-8000-00805f9b34fb",
+                    data="TEST",
+                    authorized=False,
+                )
+            )
 
 
 if __name__ == "__main__":

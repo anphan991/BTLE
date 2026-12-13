@@ -6,6 +6,7 @@ import json
 import io
 from pathlib import Path
 import sys
+import tempfile
 from typing import Any
 from zipfile import ZipFile
 
@@ -48,8 +49,18 @@ def response_bytes(response: object) -> bytes:
 
 
 def run() -> int:
-    orchestrator = RealBleOrchestrator()
-    app.state.orch = orchestrator
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        orchestrator = RealBleOrchestrator(
+            audit_dir=tmp_path / "audit",
+            whitelist_path=tmp_path / "whitelist.json",
+            sessions_dir=tmp_path / "sessions",
+        )
+        app.state.orch = orchestrator
+        return _run_smoke(tmp_path)
+
+
+def _run_smoke(_tmp_path: Path) -> int:
     try:
         html = (ROOT_DIR / "web_ui" / "static" / "index.html").read_text(encoding="utf-8")
         js = (ROOT_DIR / "web_ui" / "static" / "app.js").read_text(encoding="utf-8")
