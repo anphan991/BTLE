@@ -1395,6 +1395,9 @@ function renderWidsSnapshot(snap, options = {}) {
   el("wids-kpi-macs").textContent = snap.unique_macs_window ?? 0;
   el("wids-kpi-seen").textContent = snap.total_devices_seen ?? 0;
   el("wids-kpi-alerts").textContent = snap.alert_count ?? 0;
+  if (el("wids-kpi-alerts-badge")) {
+    el("wids-kpi-alerts-badge").textContent = snap.alert_count ?? 0;
+  }
 
   const statsEl = el("wids-alert-stats");
   if (statsEl) {
@@ -1865,6 +1868,24 @@ async function init() {
     }
     if (evt.target.closest(".btn-close-modal") || evt.target.classList.contains("modal-backdrop")) {
       closeAllModals();
+      return;
+    }
+    const catBtn = evt.target.closest(".catalog-nav-btn");
+    if (catBtn) {
+      const targetId = catBtn.getAttribute("data-catalog-target");
+      const parentNav = catBtn.closest(".catalog-nav");
+      const parentContainer = parentNav?.parentElement;
+      if (targetId && parentNav && parentContainer) {
+        parentNav.querySelectorAll(".catalog-nav-btn").forEach((b) => {
+          const isActive = b === catBtn;
+          b.classList.toggle("active", isActive);
+          b.setAttribute("aria-selected", isActive ? "true" : "false");
+        });
+        parentContainer.querySelectorAll(":scope > .catalog-content").forEach((panel) => {
+          panel.classList.toggle("active", panel.id === targetId);
+        });
+      }
+      return;
     }
   });
   document.addEventListener("keydown", (evt) => {
