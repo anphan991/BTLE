@@ -8,3 +8,4 @@ captures/audit/*.jsonl
 captures/sessions/*.jsonl
 reports/output/
 .DS_Store
+.commandcode/

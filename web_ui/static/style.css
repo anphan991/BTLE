@@ -1195,49 +1195,128 @@ canvas {
 .scroll-box,
 .packet-list { scrollbar-color: #6c5a43 #101820; }
 
-/* The WIDS workspace keeps the packet stream and both charts in one view. */
-#tab-wids > .panel:first-child {
-  display: grid;
-  grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
-  grid-template-areas:
-    "wids-head wids-head"
-    "wids-capture wids-capture"
-    "wids-banner wids-banner"
-    "wids-sim wids-sim"
-    "wids-kpi wids-kpi"
-    "wids-packets wids-charts"
-    "wids-radar wids-radar";
-  align-items: start;
+/* Action catalog groups in header */
+.action-catalog {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #141f2b;
+  border: 1px solid #2d3e4e;
+  border-radius: 4px;
+  padding: 3px 6px;
 }
 
-#tab-wids > .panel:first-child > .panel-header { grid-area: wids-head; }
-#tab-wids > .panel:first-child > .capture-toolbar { grid-area: wids-capture; }
-#tab-wids > .panel:first-child > #wids-banner { grid-area: wids-banner; }
-#tab-wids > .panel:first-child > .lab-simulator-panel { grid-area: wids-sim; }
-#tab-wids > .panel:first-child > .wids-kpi-row { grid-area: wids-kpi; }
-#tab-wids > .panel:first-child > .packet-timeline-panel { grid-area: wids-packets; }
-#tab-wids > .panel:first-child > .wids-charts { grid-area: wids-charts; }
-#tab-wids > .panel:first-child > .radar-panel { grid-area: wids-radar; }
+.catalog-tag {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent-light);
+  padding: 0 4px;
+  opacity: 0.85;
+}
 
-#tab-wids > .panel:first-child > .packet-timeline-panel,
-#tab-wids > .panel:first-child > .wids-charts,
-#tab-wids .wids-charts .subpanel { min-width: 0; }
+/* Segmented catalog navigation */
+.catalog-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  background: #0d1620;
+  border: 1px solid #253545;
+  border-radius: 4px;
+}
 
-#tab-wids > .panel:first-child > .wids-charts { grid-template-columns: 1fr; }
-#tab-wids .packet-list { max-height: 310px; }
-#tab-wids .wids-charts canvas { height: 145px; }
-#tab-wids .wids-charts .dot.cyan { background: #9da49a; }
+.catalog-nav-btn {
+  background: transparent;
+  color: #9aa7b5;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 0.15s ease;
+}
+
+.catalog-nav-btn:hover {
+  color: var(--text);
+  background: rgba(183, 135, 82, 0.1);
+}
+
+.catalog-nav-btn.active {
+  background: #1a2736;
+  color: var(--accent-light);
+  border-color: #4a5e73;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+.catalog-nav-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Catalog content visibility */
+.catalog-content {
+  display: none;
+  min-width: 0;
+}
+
+.catalog-content.active {
+  display: block;
+}
+
+.catalog-card {
+  height: 100%;
+}
+
+.catalog-item-header {
+  margin-bottom: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.catalog-item-header h3 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 600;
+}
+
+/* WIDS layout without convoluted grid-areas hack */
+#tab-wids > .panel:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+#tab-wids .wids-charts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#tab-wids .packet-list {
+  max-height: 480px;
+}
+
+#tab-wids .wids-charts canvas {
+  height: 140px;
+}
+
+#tab-wids .wids-charts .dot.cyan {
+  background: #9da49a;
+}
 
 @media (max-width: 1120px) {
   #tab-gatt,
   #tab-wids { grid-template-columns: 1fr; }
-
-  #tab-wids > .panel:first-child {
-    display: flex;
-    gap: 12px;
-  }
-
-  #tab-wids > .panel:first-child > .wids-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #tab-wids .wids-charts { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 720px) {

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BTLE Security Auditor - Quét, GATT audit và giám sát BLE</title>
-  <link rel="stylesheet" href="/static/style.css?v=11" />
+  <link rel="stylesheet" href="/static/style.css?v=12" />
 </head>
 <body>
   <header class="topbar">
@@ -21,14 +21,23 @@
         <span id="badge-session" class="pill pill-muted">SESSION: -</span>
       </div>
       <div class="header-actions">
-        <button id="btn-new-session" class="btn btn-sm btn-warning" title="Ngắt kết nối, xóa dữ liệu cũ và tạo phiên làm việc mới">Phiên mới</button>
-        <button id="btn-open-hex" class="btn btn-sm btn-secondary">Phân tích Hex</button>
-        <button id="btn-windows-bonded" class="btn btn-sm btn-secondary">Thiết bị đã ghép đôi</button>
-        <a href="/api/report/export" class="btn btn-sm btn-primary" target="_blank">Báo cáo HTML</a>
-        <a href="/api/export/markdown" class="btn btn-sm btn-secondary" target="_blank">Markdown</a>
-        <a href="/api/export/json" class="btn btn-sm btn-secondary" target="_blank">JSON</a>
-        <a href="/api/export/devices.csv" class="btn btn-sm btn-secondary" target="_blank">CSV</a>
-        <a href="/api/export/evidence" class="btn btn-sm btn-secondary" target="_blank">Gói bằng chứng</a>
+        <div class="action-catalog" data-catalog="session">
+          <span class="catalog-tag">Phiên</span>
+          <button id="btn-new-session" class="btn btn-sm btn-warning" title="Ngắt kết nối, xóa dữ liệu cũ và tạo phiên làm việc mới">Phiên mới</button>
+        </div>
+        <div class="action-catalog" data-catalog="tools">
+          <span class="catalog-tag">Công cụ</span>
+          <button id="btn-open-hex" class="btn btn-sm btn-secondary">Phân tích Hex</button>
+          <button id="btn-windows-bonded" class="btn btn-sm btn-secondary">Thiết bị ghép đôi</button>
+        </div>
+        <div class="action-catalog" data-catalog="exports">
+          <span class="catalog-tag">Xuất dữ liệu</span>
+          <a href="/api/report/export" class="btn btn-sm btn-primary" target="_blank">Báo cáo HTML</a>
+          <a href="/api/export/markdown" class="btn btn-sm btn-secondary" target="_blank">Markdown</a>
+          <a href="/api/export/json" class="btn btn-sm btn-secondary" target="_blank">JSON</a>
+          <a href="/api/export/devices.csv" class="btn btn-sm btn-secondary" target="_blank">CSV</a>
+          <a href="/api/export/evidence" class="btn btn-sm btn-secondary" target="_blank">Bằng chứng</a>
+        </div>
       </div>
     </div>
   </header>
@@ -174,71 +183,114 @@
         <button id="btn-clear-notify" class="btn btn-sm btn-secondary">Xóa luồng Notify</button>
       </div>
 
-      <div class="subpanel">
-        <div class="panel-header compact-header">
-          <h3>Phát hiện bảo mật và hướng khắc phục (<span id="findings-count">0</span>) <button class="explain-btn" data-topic="default_settings" aria-label="Mở giải thích" title="Giải thích rà soát cấu hình mặc định">?</button></h3>
-          <select id="findings-filter" class="input-sm" aria-label="Lọc phát hiện bảo mật">
-            <option value="all">Tất cả phát hiện</option>
-            <option value="default_settings">Cấu hình mặc định</option>
-            <option value="read_write">Đọc hoặc Ghi trái phép</option>
-            <option value="ota_hid">OTA / DFU / HID</option>
-          </select>
-        </div>
-        <div id="gatt-findings-box" class="scroll-box empty-state">
-          Chưa có kết quả kiểm toán.
+      <!-- Segmented catalog navigation for GATT results -->
+      <div class="catalog-nav" role="tablist" aria-label="GATT audit catalog">
+        <button type="button" class="catalog-nav-btn active" data-catalog-target="gatt-cat-findings" role="tab" aria-selected="true">
+          Phát hiện (<span id="findings-count">0</span>)
+        </button>
+        <button type="button" class="catalog-nav-btn" data-catalog-target="gatt-cat-dos" role="tab" aria-selected="false">
+          Chịu tải & DoS
+        </button>
+        <button type="button" class="catalog-nav-btn" data-catalog-target="gatt-cat-diff" role="tab" aria-selected="false">
+          So sánh Diff
+        </button>
+        <button type="button" class="catalog-nav-btn" data-catalog-target="gatt-cat-notify" role="tab" aria-selected="false">
+          Notify (<span id="sub-count">0</span>)
+        </button>
+        <button type="button" class="catalog-nav-btn" data-catalog-target="gatt-cat-events" role="tab" aria-selected="false">
+          Nhật ký (<span id="gatt-event-count">0</span>)
+        </button>
+      </div>
+
+      <!-- Catalog Item 1: Security Findings -->
+      <div id="gatt-cat-findings" class="catalog-content active">
+        <div class="subpanel catalog-card">
+          <div class="panel-header compact-header">
+            <h3>Phát hiện bảo mật & Khắc phục <button class="explain-btn" data-topic="default_settings" aria-label="Mở giải thích" title="Giải thích rà soát cấu hình mặc định">?</button></h3>
+            <select id="findings-filter" class="input-sm" aria-label="Lọc phát hiện bảo mật">
+              <option value="all">Tất cả phát hiện</option>
+              <option value="default_settings">Cấu hình mặc định</option>
+              <option value="read_write">Đọc hoặc Ghi trái phép</option>
+              <option value="ota_hid">OTA / DFU / HID</option>
+            </select>
+          </div>
+          <div id="gatt-findings-box" class="scroll-box tall empty-state">
+            Chưa có kết quả kiểm toán.
+          </div>
         </div>
       </div>
 
-      <details class="subpanel">
-        <summary>
-          <span>
-            <strong>Kiểm thử chịu tải và DoS (Connection Flood, Write Burst)</strong>
-            <small>Chỉ chạy với thiết bị được phép và tự động kích hoạt IDS ở Tab 3</small>
-          </span>
-          <button class="explain-btn" data-topic="dos_flood" aria-label="Mở giải thích" title="Giải thích kiểm thử DoS">?</button>
-        </summary>
-        <div class="action-bar" style="margin:8px 0;flex-wrap:wrap;gap:6px;">
-          <select id="dos-mode" class="input-sm" aria-label="Chế độ kiểm thử DoS">
-            <option value="connection_flood">Connection Request Flooding</option>
-            <option value="write_flood">GATT Write Burst</option>
-            <option value="read_flood">GATT Read Burst</option>
-          </select>
-          <select id="dos-char-uuid" class="input-sm" style="max-width:220px;" aria-label="Chọn Characteristic cho Write hoặc Read Burst">
-            <option value="">Chọn Characteristic (nếu Write/Read)</option>
-          </select>
-          <input id="dos-cycles" class="input-sm" type="number" min="3" max="50" value="8" style="width:72px;" title="Số chu kỳ kết nối hoặc số lệnh burst" aria-label="Số chu kỳ hoặc số lệnh burst" />
-          <input id="dos-payload" class="input-sm mono" value="01" maxlength="64" style="width:110px;" placeholder="Hex payload" aria-label="Payload Hex cho Write Burst" />
-          <button id="btn-run-dos" class="btn btn-sm btn-warning" disabled>Chạy kiểm thử DoS</button>
-        </div>
-        <div id="dos-result-box" class="sim-result" aria-live="polite">
-          Kết nối thiết bị ở Tab 2 rồi chạy kiểm thử chịu tải; kết quả và cảnh báo IDS sẽ cập nhật đồng bộ.
-        </div>
-      </details>
-
-      <div class="subpanel">
-        <h3>So sánh trước và sau khi vá GATT</h3>
-        <div class="action-bar" style="margin-bottom:8px;">
-          <select id="diff-before-select" class="input-sm" style="flex:1;"></select>
-          <span>→</span>
-          <select id="diff-after-select" class="input-sm" style="flex:1;"></select>
-          <button id="btn-run-diff" class="btn btn-sm btn-primary">So sánh Diff</button>
-        </div>
-        <div id="gatt-diff-box" class="scroll-box short empty-state">
-          Lưu 2 bản chụp (trước và sau khi sửa bảo mật) để xem bảng đối chiếu thay đổi quyền truy cập.
+      <!-- Catalog Item 2: Load / DoS Probes -->
+      <div id="gatt-cat-dos" class="catalog-content">
+        <div class="subpanel catalog-card">
+          <div class="catalog-item-header">
+            <div>
+              <strong>Kiểm thử chịu tải và DoS (Connection Flood, Write Burst)</strong>
+              <small class="meta-line">Chỉ chạy với thiết bị được phép và tự động kích hoạt IDS ở Tab 3</small>
+            </div>
+            <button class="explain-btn" data-topic="dos_flood" aria-label="Mở giải thích" title="Giải thích kiểm thử DoS">?</button>
+          </div>
+          <div class="action-bar" style="margin:12px 0 8px;flex-wrap:wrap;gap:8px;">
+            <select id="dos-mode" class="input-sm" aria-label="Chế độ kiểm thử DoS">
+              <option value="connection_flood">Connection Request Flooding</option>
+              <option value="write_flood">GATT Write Burst</option>
+              <option value="read_flood">GATT Read Burst</option>
+            </select>
+            <select id="dos-char-uuid" class="input-sm" style="max-width:240px;" aria-label="Chọn Characteristic cho Write hoặc Read Burst">
+              <option value="">Chọn Characteristic (nếu Write/Read)</option>
+            </select>
+            <input id="dos-cycles" class="input-sm" type="number" min="3" max="50" value="8" style="width:72px;" title="Số chu kỳ kết nối hoặc số lệnh burst" aria-label="Số chu kỳ hoặc số lệnh burst" />
+            <input id="dos-payload" class="input-sm mono" value="01" maxlength="64" style="width:110px;" placeholder="Hex payload" aria-label="Payload Hex cho Write Burst" />
+            <button id="btn-run-dos" class="btn btn-sm btn-warning" disabled>Chạy kiểm thử DoS</button>
+          </div>
+          <div id="dos-result-box" class="sim-result" aria-live="polite">
+            Kết nối thiết bị ở Tab 2 rồi chạy kiểm thử chịu tải; kết quả và cảnh báo IDS sẽ cập nhật đồng bộ.
+          </div>
         </div>
       </div>
 
-      <div class="subpanel">
-        <h3>Luồng Notify / Indicate (<span id="sub-count">0</span> đang bật)</h3>
-        <div id="gatt-notify-box" class="scroll-box short empty-state">
-          Bấm nút “Notify” ở cây GATT bên trái để theo dõi dữ liệu thay đổi liên tục.
+      <!-- Catalog Item 3: Snapshot Diff -->
+      <div id="gatt-cat-diff" class="catalog-content">
+        <div class="subpanel catalog-card">
+          <div class="catalog-item-header">
+            <h3>So sánh trước và sau khi vá GATT</h3>
+            <small class="meta-line">Lưu 2 bản chụp để xem bảng đối chiếu thay đổi quyền truy cập</small>
+          </div>
+          <div class="action-bar" style="margin:10px 0;">
+            <select id="diff-before-select" class="input-sm" style="flex:1;"></select>
+            <span>→</span>
+            <select id="diff-after-select" class="input-sm" style="flex:1;"></select>
+            <button id="btn-run-diff" class="btn btn-sm btn-primary">So sánh Diff</button>
+          </div>
+          <div id="gatt-diff-box" class="scroll-box tall empty-state">
+            Lưu 2 bản chụp (trước và sau khi sửa bảo mật) để xem bảng đối chiếu thay đổi quyền truy cập.
+          </div>
         </div>
       </div>
 
-      <div class="subpanel">
-        <h3>Ghi sự kiện GATT (<span id="gatt-event-count">0</span>)</h3>
-        <div id="gatt-event-box" class="scroll-box short empty-state">
-          Chưa có sự kiện GATT nào trong phiên hiện tại.
+      <!-- Catalog Item 4: Notify / Indicate Stream -->
+      <div id="gatt-cat-notify" class="catalog-content">
+        <div class="subpanel catalog-card">
+          <div class="catalog-item-header">
+            <h3>Luồng Notify / Indicate thời gian thực</h3>
+            <small class="meta-line">Bấm nút “Notify” ở cây GATT bên trái để theo dõi dữ liệu thay đổi liên tục</small>
+          </div>
+          <div id="gatt-notify-box" class="scroll-box tall empty-state">
+            Bấm nút “Notify” ở cây GATT bên trái để theo dõi dữ liệu thay đổi liên tục.
+          </div>
+        </div>
+      </div>
+
+      <!-- Catalog Item 5: Event Log -->
+      <div id="gatt-cat-events" class="catalog-content">
+        <div class="subpanel catalog-card">
+          <div class="catalog-item-header">
+            <h3>Nhật ký sự kiện GATT</h3>
+            <small class="meta-line">Ghi nhận toàn bộ thao tác đọc, ghi, phát hiện lỗi và thay đổi kết nối</small>
+          </div>
+          <div id="gatt-event-box" class="scroll-box tall empty-state">
+            Chưa có sự kiện GATT nào trong phiên hiện tại.
+          </div>
         </div>
       </div>
     </section>
@@ -246,128 +298,21 @@
 
   <!-- TAB 3: GIÁM SÁT BLE ADVERTISEMENT -->
   <main id="tab-wids" class="split-grid hidden">
+    <!-- WIDS LEFT: Realtime Monitoring, Charts & Signals -->
     <section class="panel">
       <div class="panel-header">
         <h2>Giám sát Advertisement BLE (WIDS-Lite)</h2>
         <div class="action-bar">
           <button id="btn-wids-start" class="btn btn-sm btn-success">Bắt đầu giám sát</button>
           <button id="btn-wids-stop" class="btn btn-sm btn-danger">Dừng</button>
-          <button id="btn-wids-calibrate" class="btn btn-sm btn-warning">Chuẩn hóa nền (8 giây)</button>
+          <button id="btn-wids-calibrate" class="btn btn-sm btn-warning">Chuẩn hóa nền (8s)</button>
           <button id="btn-wids-reset" class="btn btn-sm btn-secondary">Đặt lại</button>
           <span id="wids-threshold-pill" class="pill pill-neutral">Ngưỡng Flood > 90/3 giây</span>
         </div>
       </div>
 
-      <div class="capture-toolbar">
-        <div class="toolbar-label">
-          <span class="eyebrow">GHI GÓI</span>
-          <span>Advertisement từ lớp host</span>
-        </div>
-        <div class="action-bar">
-          <button id="btn-record-toggle" class="btn btn-sm btn-secondary">Bắt đầu ghi</button>
-          <label class="field-stack field-stack-inline">
-            <span>Phiên ghi</span>
-            <select id="replay-session-select" class="input-sm"></select>
-          </label>
-          <button id="btn-download-capture" class="btn btn-sm btn-secondary">Tải phiên ghi</button>
-          <button id="btn-verify-capture" class="btn btn-sm btn-secondary">Xác minh toàn vẹn</button>
-          <button id="btn-replay-session" class="btn btn-sm btn-primary">Phát lại phiên</button>
-        </div>
-        <div class="capture-status-row">
-          <span id="recording-pill" class="pill pill-muted">Trạng thái: chưa ghi</span>
-          <span id="capture-selection-pill" class="pill pill-neutral">Phát lại: chưa chọn file</span>
-          <span id="capture-integrity-pill" class="pill pill-neutral">Toàn vẹn: -</span>
-        </div>
-        <div id="capture-verify-result" class="sim-result" aria-live="polite">
-          Chọn một phiên ghi và bấm Xác minh toàn vẹn để kiểm tra hash chain.
-        </div>
-      </div>
-
       <div id="wids-banner" class="status-banner" role="status" aria-live="polite">
         Giám sát thụ động các Advertisement BLE do adapter cung cấp; phát hiện chỉ báo HID/OTA, tracker, MAC xoay vòng và bất thường lưu lượng.
-      </div>
-
-      <details class="subpanel lab-simulator-panel">
-        <summary>
-          <span>
-            <strong>Mô phỏng Packet Injection</strong>
-            <small>Chỉ tạo dữ liệu giả lập trong máy</small>
-          </span>
-          <span class="pill pill-safe">Không phát RF</span>
-        </summary>
-        <div class="status-banner simulator-note">
-          Chỉ mô phỏng. Không truyền gói qua adapter và chỉ đưa dữ liệu giả lập vào WIDS trong máy.
-        </div>
-        <div class="simulator-grid">
-          <label class="field-stack">
-            <span>Kịch bản</span>
-            <select id="sim-injection-scenario" class="input-sm" aria-label="Kịch bản mô phỏng">
-              <option value="custom">Advertisement tùy chỉnh</option>
-              <option value="flood">Flood Advertisement</option>
-              <option value="hid">Bề mặt HID</option>
-              <option value="ota">Phơi nhiễm OTA</option>
-              <option value="tracker">Thiết bị theo dõi lặp lại</option>
-              <option value="dos">Tấn công DoS (Connection / GATT Flood)</option>
-            </select>
-          </label>
-          <label class="field-stack">
-            <span>Địa chỉ</span>
-            <input id="sim-injection-address" class="input-text mono" value="F0:00:00:00:00:01" maxlength="128" aria-label="Địa chỉ mô phỏng" />
-          </label>
-          <label class="field-stack">
-            <span>Tên thiết bị</span>
-            <input id="sim-injection-name" class="input-text" value="Lab Injection Beacon" maxlength="80" aria-label="Tên thiết bị mô phỏng" />
-          </label>
-          <label class="field-stack">
-            <span>Số gói</span>
-            <input id="sim-injection-count" class="input-sm" type="number" min="1" max="100" value="1" aria-label="Số gói mô phỏng" />
-          </label>
-          <label class="field-stack">
-            <span>Khoảng cách (ms)</span>
-            <input id="sim-injection-interval" class="input-sm" type="number" min="0" max="1000" value="100" aria-label="Khoảng cách mô phỏng theo mili giây" />
-          </label>
-          <label class="field-stack">
-            <span>RSSI dBm</span>
-            <input id="sim-injection-rssi" class="input-sm" type="number" min="-100" max="0" value="-48" aria-label="RSSI mô phỏng" />
-          </label>
-          <label class="field-stack field-stack-wide">
-            <span>Payload Hex <small>không bắt buộc, tối đa 31 byte</small></span>
-            <input id="sim-injection-payload" class="input-text mono" placeholder="01 02 03" maxlength="3072" aria-label="Payload Hex mô phỏng" />
-          </label>
-          <div class="simulator-action">
-            <button id="btn-simulate-injection" class="btn btn-sm btn-warning">Chạy mô phỏng</button>
-            <span class="pill pill-safe">Không truyền RF</span>
-          </div>
-        </div>
-        <div id="sim-injection-result" class="sim-result" aria-live="polite">
-          Chưa chạy mô phỏng. Kết quả sẽ xuất hiện ở đây.
-        </div>
-      </details>
-
-      <div class="subpanel packet-timeline-panel">
-        <div class="panel-header compact-header">
-          <h3>Dòng sự kiện gói tin</h3>
-          <div class="alert-tools">
-            <label class="field-stack field-stack-inline">
-              <span>Nguồn</span>
-              <select id="wids-packet-source-filter" class="input-sm">
-                <option value="all">Tất cả nguồn</option>
-                <option value="live">Adapter đang dùng</option>
-                <option value="simulation">Mô phỏng</option>
-                <option value="replay">Phát lại phiên</option>
-              </select>
-            </label>
-          <span id="wids-packet-visible-count" class="pill pill-neutral">0 gói</span>
-          </div>
-        </div>
-        <div class="quality-strip">
-          <span id="wids-quality-total" class="pill pill-muted">Gói: 0</span>
-          <span id="wids-quality-raw" class="pill pill-muted">Raw AD: -</span>
-          <span id="wids-quality-dropped" class="pill pill-muted">Bỏ qua: 0</span>
-        </div>
-        <div id="wids-packet-list" class="packet-list empty-state">
-          Chưa có gói trong bộ nhớ WIDS.
-        </div>
       </div>
 
       <div class="kpi-row wids-kpi-row">
@@ -406,76 +351,244 @@
         </div>
       </div>
 
-      <div class="subpanel radar-panel">
-        <div class="panel-header" style="margin-bottom:8px;">
-          <h3>Radar thiết bị (chu kỳ, jitter và thời gian hiện diện)</h3>
+      <!-- Segmented catalog for WIDS stream views: Packets / Radar / Simulation & Capture -->
+      <div class="catalog-nav" role="tablist" aria-label="WIDS stream catalog">
+        <button type="button" class="catalog-nav-btn active" data-catalog-target="wids-cat-packets" role="tab" aria-selected="true">
+          Dòng sự kiện gói tin
+        </button>
+        <button type="button" class="catalog-nav-btn" data-catalog-target="wids-cat-radar" role="tab" aria-selected="false">
+          Radar thiết bị
+        </button>
+        <button type="button" class="catalog-nav-btn" data-catalog-target="wids-cat-capture" role="tab" aria-selected="false">
+          Ghi & Giả lập Lab
+        </button>
+      </div>
+
+      <!-- WIDS Catalog 1: Packet Stream -->
+      <div id="wids-cat-packets" class="catalog-content active">
+        <div class="subpanel packet-timeline-panel catalog-card">
+          <div class="panel-header compact-header">
+            <h3>Dòng sự kiện gói tin</h3>
+            <div class="alert-tools">
+              <label class="field-stack field-stack-inline">
+                <span>Nguồn</span>
+                <select id="wids-packet-source-filter" class="input-sm">
+                  <option value="all">Tất cả nguồn</option>
+                  <option value="live">Adapter đang dùng</option>
+                  <option value="simulation">Mô phỏng</option>
+                  <option value="replay">Phát lại phiên</option>
+                </select>
+              </label>
+              <span id="wids-packet-visible-count" class="pill pill-neutral">0 gói</span>
+            </div>
+          </div>
+          <div class="quality-strip">
+            <span id="wids-quality-total" class="pill pill-muted">Gói: 0</span>
+            <span id="wids-quality-raw" class="pill pill-muted">Raw AD: -</span>
+            <span id="wids-quality-dropped" class="pill pill-muted">Bỏ qua: 0</span>
+          </div>
+          <div id="wids-packet-list" class="packet-list empty-state">
+            Chưa có gói trong bộ nhớ WIDS.
+          </div>
         </div>
-        <div class="filter-row" style="margin-bottom:8px;">
-          <input id="radar-search" type="text" class="input-text" placeholder="Tìm MAC, tên, hãng trên Radar..." />
-          <select id="radar-filter" class="input-sm">
-            <option value="all">Tất cả thiết bị</option>
-            <option value="tracker">Chỉ thiết bị theo dõi</option>
-            <option value="near">Ở gần (≥ -65 dBm)</option>
-            <option value="named">Có tên</option>
-            <option value="whitelisted">Trong danh sách tin cậy</option>
-            <option value="risk">Rủi ro HID / OTA</option>
-          </select>
+      </div>
+
+      <!-- WIDS Catalog 2: Device Radar -->
+      <div id="wids-cat-radar" class="catalog-content">
+        <div class="subpanel radar-panel catalog-card">
+          <div class="panel-header compact-header">
+            <h3>Radar thiết bị (chu kỳ, jitter và thời gian hiện diện)</h3>
+            <div class="filter-row">
+              <input id="radar-search" type="text" class="input-text" placeholder="Tìm MAC, tên, hãng trên Radar..." />
+              <select id="radar-filter" class="input-sm">
+                <option value="all">Tất cả thiết bị</option>
+                <option value="tracker">Chỉ thiết bị theo dõi</option>
+                <option value="near">Ở gần (≥ -65 dBm)</option>
+                <option value="named">Có tên</option>
+                <option value="whitelisted">Trong danh sách tin cậy</option>
+                <option value="risk">Rủi ro HID / OTA</option>
+              </select>
+            </div>
+          </div>
+          <div id="wids-radar-list" class="scroll-box tall empty-state" style="margin-top:8px;">
+            Bấm “Bắt đầu giám sát” để theo dõi các thiết bị phát Advertisement quanh khu vực.
+          </div>
         </div>
-        <div id="wids-radar-list" class="scroll-box empty-state">
-          Bấm “Bắt đầu giám sát” để theo dõi các thiết bị phát Advertisement quanh khu vực.
+      </div>
+
+      <!-- WIDS Catalog 3: Capture & Lab Simulation -->
+      <div id="wids-cat-capture" class="catalog-content">
+        <div class="capture-toolbar catalog-card" style="margin-bottom:12px;">
+          <div class="toolbar-label">
+            <span class="eyebrow">GHI VÀ PHÁT LẠI GÓI</span>
+            <span>Advertisement từ lớp host</span>
+          </div>
+          <div class="action-bar">
+            <button id="btn-record-toggle" class="btn btn-sm btn-secondary">Bắt đầu ghi</button>
+            <label class="field-stack field-stack-inline">
+              <span>Phiên ghi</span>
+              <select id="replay-session-select" class="input-sm"></select>
+            </label>
+            <button id="btn-download-capture" class="btn btn-sm btn-secondary">Tải phiên ghi</button>
+            <button id="btn-verify-capture" class="btn btn-sm btn-secondary">Xác minh toàn vẹn</button>
+            <button id="btn-replay-session" class="btn btn-sm btn-primary">Phát lại phiên</button>
+          </div>
+          <div class="capture-status-row">
+            <span id="recording-pill" class="pill pill-muted">Trạng thái: chưa ghi</span>
+            <span id="capture-selection-pill" class="pill pill-neutral">Phát lại: chưa chọn file</span>
+            <span id="capture-integrity-pill" class="pill pill-neutral">Toàn vẹn: -</span>
+          </div>
+          <div id="capture-verify-result" class="sim-result" aria-live="polite">
+            Chọn một phiên ghi và bấm Xác minh toàn vẹn để kiểm tra hash chain.
+          </div>
         </div>
+
+        <details class="subpanel lab-simulator-panel catalog-card" open>
+          <summary>
+            <span>
+              <strong>Mô phỏng Packet Injection</strong>
+              <small>Chỉ tạo dữ liệu giả lập trong máy</small>
+            </span>
+            <span class="pill pill-safe">Không phát RF</span>
+          </summary>
+          <div class="status-banner simulator-note">
+            Chỉ mô phỏng. Không truyền gói qua adapter và chỉ đưa dữ liệu giả lập vào WIDS trong máy.
+          </div>
+          <div class="simulator-grid">
+            <label class="field-stack">
+              <span>Kịch bản</span>
+              <select id="sim-injection-scenario" class="input-sm" aria-label="Kịch bản mô phỏng">
+                <option value="custom">Advertisement tùy chỉnh</option>
+                <option value="flood">Flood Advertisement</option>
+                <option value="hid">Bề mặt HID</option>
+                <option value="ota">Phơi nhiễm OTA</option>
+                <option value="tracker">Thiết bị theo dõi lặp lại</option>
+                <option value="dos">Tấn công DoS (Connection / GATT Flood)</option>
+              </select>
+            </label>
+            <label class="field-stack">
+              <span>Địa chỉ</span>
+              <input id="sim-injection-address" class="input-text mono" value="F0:00:00:00:00:01" maxlength="128" aria-label="Địa chỉ mô phỏng" />
+            </label>
+            <label class="field-stack">
+              <span>Tên thiết bị</span>
+              <input id="sim-injection-name" class="input-text" value="Lab Injection Beacon" maxlength="80" aria-label="Tên thiết bị mô phỏng" />
+            </label>
+            <label class="field-stack">
+              <span>Số gói</span>
+              <input id="sim-injection-count" class="input-sm" type="number" min="1" max="100" value="1" aria-label="Số gói mô phỏng" />
+            </label>
+            <label class="field-stack">
+              <span>Khoảng cách (ms)</span>
+              <input id="sim-injection-interval" class="input-sm" type="number" min="0" max="1000" value="100" aria-label="Khoảng cách mô phỏng theo mili giây" />
+            </label>
+            <label class="field-stack">
+              <span>RSSI dBm</span>
+              <input id="sim-injection-rssi" class="input-sm" type="number" min="-100" max="0" value="-48" aria-label="RSSI mô phỏng" />
+            </label>
+            <label class="field-stack field-stack-wide">
+              <span>Payload Hex <small>không bắt buộc, tối đa 31 byte</small></span>
+              <input id="sim-injection-payload" class="input-text mono" placeholder="01 02 03" maxlength="3072" aria-label="Payload Hex mô phỏng" />
+            </label>
+            <div class="simulator-action">
+              <button id="btn-simulate-injection" class="btn btn-sm btn-warning">Chạy mô phỏng</button>
+              <span class="pill pill-safe">Không truyền RF</span>
+            </div>
+          </div>
+          <div id="sim-injection-result" class="sim-result" aria-live="polite">
+            Chưa chạy mô phỏng. Kết quả sẽ xuất hiện ở đây.
+          </div>
+        </details>
       </div>
     </section>
 
+    <!-- WIDS RIGHT: Security Intelligence, Alerts, MAC Correlation, Whitelist -->
     <section class="panel">
       <div class="panel-header">
-        <h2>Cảnh báo bất thường, tin cậy và tương quan MAC</h2>
+        <h2>Phân tích An ninh WIDS</h2>
         <label class="checkbox-inline">
           <input type="checkbox" id="chk-baseline-enforce" /> Áp dụng danh sách tin cậy
         </label>
       </div>
 
-      <div class="subpanel">
-        <div class="panel-header compact-header">
-          <h3>Cảnh báo an toàn và chống theo dõi <button class="explain-btn" data-topic="badble_hid" aria-label="Mở giải thích" title="Mở giải thích">?</button></h3>
-          <div class="alert-tools">
-            <label class="field-stack field-stack-inline">
-              <span>Severity</span>
-              <select id="wids-alert-filter" class="input-sm">
-                <option value="all">Tất cả</option>
-                <option value="CRITICAL">Nghiêm trọng</option>
-                <option value="HIGH">Cao</option>
-                <option value="MEDIUM">Trung bình</option>
-                <option value="LOW">Thấp</option>
-              </select>
-            </label>
-            <span id="wids-alert-stats" class="pill pill-neutral">Mới 0 / Đã xem 0</span>
-            <span id="wids-alert-visible-count" class="pill pill-neutral">0 cảnh báo</span>
+      <!-- Segmented catalog for Security Analytics -->
+      <div class="catalog-nav" role="tablist" aria-label="WIDS security catalog">
+        <button type="button" class="catalog-nav-btn active" data-catalog-target="wids-cat-alerts" role="tab" aria-selected="true">
+          Cảnh báo (<span id="wids-kpi-alerts-badge">0</span>)
+        </button>
+        <button type="button" class="catalog-nav-btn" data-catalog-target="wids-cat-privacy" role="tab" aria-selected="false">
+          Xoay MAC (<span id="privacy-group-count">0</span>)
+        </button>
+        <button type="button" class="catalog-nav-btn" data-catalog-target="wids-cat-presence" role="tab" aria-selected="false">
+          Hiện diện
+        </button>
+        <button type="button" class="catalog-nav-btn" data-catalog-target="wids-cat-whitelist" role="tab" aria-selected="false">
+          Tin cậy (<span id="whitelist-count">0</span>)
+        </button>
+      </div>
+
+      <!-- Catalog 1: Alerts -->
+      <div id="wids-cat-alerts" class="catalog-content active">
+        <div class="subpanel catalog-card">
+          <div class="panel-header compact-header">
+            <h3>Cảnh báo an toàn và chống theo dõi <button class="explain-btn" data-topic="badble_hid" aria-label="Mở giải thích" title="Mở giải thích">?</button></h3>
+            <div class="alert-tools">
+              <label class="field-stack field-stack-inline">
+                <span>Mức độ</span>
+                <select id="wids-alert-filter" class="input-sm">
+                  <option value="all">Tất cả</option>
+                  <option value="CRITICAL">Nghiêm trọng</option>
+                  <option value="HIGH">Cao</option>
+                  <option value="MEDIUM">Trung bình</option>
+                  <option value="LOW">Thấp</option>
+                </select>
+              </label>
+              <span id="wids-alert-stats" class="pill pill-neutral">Mới 0 / Đã xem 0</span>
+              <span id="wids-alert-visible-count" class="pill pill-neutral">0 cảnh báo</span>
+            </div>
+          </div>
+          <div id="wids-alerts-list" class="scroll-box tall empty-state" style="margin-top:8px;">
+            Chưa có cảnh báo bất thường nào.
           </div>
         </div>
-        <div id="wids-alerts-list" class="scroll-box empty-state">
-          Chưa có cảnh báo bất thường nào.
+      </div>
+
+      <!-- Catalog 2: MAC Rotation & Fingerprint -->
+      <div id="wids-cat-privacy" class="catalog-content">
+        <div class="subpanel catalog-card">
+          <div class="catalog-item-header">
+            <h3>Tương quan xoay MAC và Dấu vân tay BLE <button class="explain-btn" data-topic="smart_rpa_handover" aria-label="Mở giải thích" title="Mở giải thích">?</button></h3>
+            <small class="meta-line">Nhận diện các địa chỉ MAC ngẫu nhiên (RPA) thực chất thuộc về cùng một thiết bị phần cứng</small>
+          </div>
+          <div id="wids-privacy-groups" class="scroll-box tall empty-state" style="margin-top:8px;">
+            Chưa ghi nhận nhóm MAC xoay vòng chung dấu vân tay.
+          </div>
         </div>
       </div>
 
-      <div class="subpanel">
-        <h3>Tương quan xoay MAC (<span id="privacy-group-count">0</span>) <button class="explain-btn" data-topic="smart_rpa_handover" aria-label="Mở giải thích" title="Mở giải thích">?</button></h3>
-        <div id="wids-privacy-groups" class="scroll-box short empty-state">
-          Chưa ghi nhận nhóm MAC xoay vòng chung dấu vân tay.
+      <!-- Catalog 3: Presence History -->
+      <div id="wids-cat-presence" class="catalog-content">
+        <div class="subpanel catalog-card">
+          <div class="catalog-item-header">
+            <h3>Lịch sử xuất hiện và rời đi trong vùng quét</h3>
+            <small class="meta-line">Theo dõi chu kỳ vào/ra vùng phủ sóng và thời gian tồn tại của thiết bị</small>
+          </div>
+          <div id="wids-presence-box" class="scroll-box tall empty-state" style="margin-top:8px;">
+            Chưa ghi nhận sự kiện xuất hiện/quay lại.
+          </div>
         </div>
       </div>
 
-      <div class="subpanel">
-        <h3>Lịch sử xuất hiện trong vùng</h3>
-        <div id="wids-presence-box" class="scroll-box short empty-state">
-          Chưa ghi nhận sự kiện xuất hiện/quay lại.
-        </div>
-      </div>
-
-      <div class="subpanel">
-        <h3>Danh sách tin cậy (<span id="whitelist-count">0</span>)</h3>
-        <div id="wids-whitelist-box" class="scroll-box short empty-state">
-          Chưa có MAC nào trong danh sách tin cậy.
+      <!-- Catalog 4: Whitelist Management -->
+      <div id="wids-cat-whitelist" class="catalog-content">
+        <div class="subpanel catalog-card">
+          <div class="catalog-item-header">
+            <h3>Danh sách thiết bị tin cậy (Baseline Whitelist)</h3>
+            <small class="meta-line">Thiết bị trong danh sách này sẽ được bỏ qua các cảnh báo xâm nhập thông thường</small>
+          </div>
+          <div id="wids-whitelist-box" class="scroll-box tall empty-state" style="margin-top:8px;">
+            Chưa có MAC nào trong danh sách tin cậy.
+          </div>
         </div>
       </div>
     </section>
@@ -554,6 +667,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>
