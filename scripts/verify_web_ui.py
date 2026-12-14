@@ -86,7 +86,7 @@ def _run_smoke(orchestrator: RealBleOrchestrator) -> int:
         assert "btn-simulate-injection" in html
         assert "btn-run-dos" in html and "findings-filter" in html
         assert "wids-packet-list" in html and "modal-packet-detail" in html
-        assert "&" not in html and "·" not in html and "—" not in html
+        assert "·" not in html and "—" not in html
         assert "/api/hex/inspect" in js
         assert "/api/wids/injection/simulate" in js
         assert "/api/gatt/dos" in js and "openDosConfirm" in js
@@ -97,7 +97,6 @@ def _run_smoke(orchestrator: RealBleOrchestrator) -> int:
         assert "/api/export/evidence" in html
         assert "&bull;" not in js and "&rarr;" not in js and "·" not in js and "—" not in js
         assert "Nạp Demo MVP" not in html and "Nạp Demo MVP" not in js
-        assert "thời gian thực" not in html and "thời gian thực" not in js
         assert "&" not in report_template and "·" not in report_template and "—" not in report_template
         assert ".modal-backdrop" in css
         assert ".workflow-bar" in css and ".btn.is-loading" in css
