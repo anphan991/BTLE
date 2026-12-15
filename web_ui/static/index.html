@@ -60,16 +60,12 @@
       <div class="panel-header">
         <h2>Thiết bị BLE phát hiện được (<span id="scan-count">0</span>)</h2>
         <div class="action-bar">
-          <select id="scan-duration" class="input-sm">
-            <option value="3">Quét 3 giây</option>
-            <option value="5" selected>Quét 5 giây</option>
-            <option value="8">Quét 8 giây</option>
-          </select>
           <select id="scan-mode" class="input-sm">
             <option value="active" selected>Chủ động (ADV + SCAN_RSP)</option>
             <option value="passive">Thụ động (Chỉ ADV)</option>
           </select>
-          <button id="btn-scan" class="btn btn-primary">Quét Advertisement BLE</button>
+          <button id="btn-scan" class="btn btn-primary">Bắt đầu quét BLE</button>
+          <button id="btn-scan-stop" class="btn btn-danger" disabled>Dừng quét</button>
           <button id="btn-import-json" class="btn btn-secondary">Nạp JSON</button>
           <button id="btn-load-demo" class="btn btn-warning">Nạp Demo</button>
           <input id="file-import-json" type="file" accept=".json" class="hidden" />
