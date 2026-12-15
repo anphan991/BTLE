@@ -207,13 +207,17 @@ BLE_APPEARANCE_NAMES: dict[int, str] = {
 
 def resolve_uuid_label(uuid_str: str) -> str:
     """Map standard Bluetooth SIG or well-known vendor UUIDs to readable labels."""
-    norm = uuid_str.lower()
+    text = str(uuid_str)
+    norm = text.lower()
     if norm in KNOWN_SERVICE_SIGNATURES:
         return KNOWN_SERVICE_SIGNATURES[norm]["name"]
-    label = uuidstr_to_str(uuid_str)
+    try:
+        label = uuidstr_to_str(text)
+    except (TypeError, ValueError):
+        return text
     if label != "Unknown":
         return label
-    return uuid_str
+    return text
 
 
 def decode_vendor(adv: AdvertisementData) -> tuple[str, list[str], str]:
@@ -224,9 +228,22 @@ def decode_vendor(adv: AdvertisementData) -> tuple[str, list[str], str]:
     ids: list[str] = []
     hex_parts: list[str] = []
     for cid, payload in adv.manufacturer_data.items():
-        ids.append(f"0x{cid:04X}")
-        names.append(COMPANY_NAMES.get(cid, f"Company 0x{cid:04X}"))
-        hex_parts.append(f"0x{cid:04X}:{payload.hex()}")
+        try:
+            cid_int = int(cid)
+        except (TypeError, ValueError):
+            cid_int = None
+        if cid_int is None:
+            cid_text = str(cid)
+            names.append(f"Company {cid_text}")
+        else:
+            cid_text = f"0x{cid_int:04X}"
+            names.append(COMPANY_NAMES.get(cid_int, f"Company {cid_text}"))
+        ids.append(cid_text)
+        try:
+            payload_hex = bytes(payload).hex()
+        except (TypeError, ValueError):
+            payload_hex = ""
+        hex_parts.append(f"{cid_text}:{payload_hex}")
     return ", ".join(names), ids, " | ".join(hex_parts)
 
 
@@ -507,6 +524,10 @@ def decode_ecosystem_signatures(adv: AdvertisementData) -> dict[str, Any]:
     ibeacon_info: dict[str, Any] | None = None
 
     for cid, payload in adv.manufacturer_data.items():
+        try:
+            payload = bytes(payload)
+        except (TypeError, ValueError):
+            continue
         if cid == 0x004C:
             apple = _decode_apple_continuity(payload)
             frames.extend(apple["frames"])
@@ -533,8 +554,8 @@ def decode_ecosystem_signatures(adv: AdvertisementData) -> dict[str, Any]:
             category = "Tracker"
             risk_tags.append("TRACKER_CANDIDATE")
 
-    all_uuids = {u.lower() for u in adv.service_uuids} | {
-        u.lower() for u in adv.service_data.keys()
+    all_uuids = {str(u).lower() for u in adv.service_uuids} | {
+        str(u).lower() for u in adv.service_data.keys()
     }
     for uuid_str in sorted(all_uuids):
         sig = KNOWN_SERVICE_SIGNATURES.get(uuid_str)
@@ -669,12 +690,20 @@ def build_privacy_fingerprint_key(
     if not company_ids and not service_uuids:
         return None
     mfg_sigs: list[str] = []
-    for cid in sorted(manufacturer_data.keys()):
+    for cid in sorted(manufacturer_data.keys(), key=str):
         payload = manufacturer_data[cid]
+        try:
+            payload_bytes = bytes(payload)
+        except (TypeError, ValueError):
+            payload_bytes = b""
         # Keep stable framing bytes (first 2 bytes + total length) to avoid dynamic counters.
-        prefix = payload[:2].hex()
-        mfg_sigs.append(f"0x{cid:04X}:{prefix}:L{len(payload)}")
-    svc_sig = ",".join(sorted(u.lower() for u in service_uuids))
+        prefix = payload_bytes[:2].hex()
+        try:
+            cid_text = f"0x{int(cid):04X}"
+        except (TypeError, ValueError):
+            cid_text = str(cid)
+        mfg_sigs.append(f"{cid_text}:{prefix}:L{len(payload_bytes)}")
+    svc_sig = ",".join(sorted(str(u).lower() for u in service_uuids))
     return f"{vendor}|{'/'.join(mfg_sigs)}|{svc_sig}"
 
 
@@ -684,27 +713,43 @@ def dissect_advertisement(
     adv: AdvertisementData,
 ) -> dict[str, Any]:
     """Build a complete structured dissection of a received BLE Advertisement."""
+    try:
+        rssi = int(adv.rssi)
+    except (TypeError, ValueError):
+        rssi = -127
+    tx_power = adv.tx_power
+    if tx_power is not None:
+        try:
+            tx_power = int(tx_power)
+        except (TypeError, ValueError):
+            tx_power = None
+
     vendor, company_ids, mfg_hex = decode_vendor(adv)
     raw_info = extract_winrt_raw_adv(adv)
     addr_info = classify_ble_address(address, raw_info.get("winrt_address_type"))
     eco_info = decode_ecosystem_signatures(adv)
     proximity = estimate_proximity(
-        int(adv.rssi),
-        adv.tx_power,
+        rssi,
+        tx_power,
         measured_power_1m=eco_info.get("measured_power_1m"),
     )
 
-    name = (adv.local_name or local_name or "").strip() or "<Unnamed BLE Device>"
+    name = str(adv.local_name or local_name or "").strip() or "<Unnamed BLE Device>"
     service_labels = [resolve_uuid_label(u) for u in adv.service_uuids]
-    service_data_items = [
-        {
-            "uuid": uuid_str,
-            "label": resolve_uuid_label(uuid_str),
-            "length": len(payload),
-            "hex": payload.hex(),
-        }
-        for uuid_str, payload in adv.service_data.items()
-    ]
+    service_data_items = []
+    for uuid_str, payload in adv.service_data.items():
+        try:
+            payload_bytes = bytes(payload)
+        except (TypeError, ValueError):
+            payload_bytes = b""
+        service_data_items.append(
+            {
+                "uuid": uuid_str,
+                "label": resolve_uuid_label(uuid_str),
+                "length": len(payload_bytes),
+                "hex": payload_bytes.hex(),
+            }
+        )
 
     privacy = compute_privacy_exposure(
         name=name,
@@ -726,14 +771,14 @@ def dissect_advertisement(
     return {
         "address": address,
         "name": name,
-        "rssi": int(adv.rssi),
+        "rssi": rssi,
         "vendor": vendor,
         "company_ids": company_ids,
         "manufacturer_hex": mfg_hex,
-        "service_uuids_raw": list(adv.service_uuids),
+        "service_uuids_raw": [str(u) for u in adv.service_uuids],
         "service_uuids": service_labels,
         "service_data": service_data_items,
-        "tx_power": adv.tx_power,
+        "tx_power": tx_power,
         "address_info": addr_info,
         "raw_adv": raw_info,
         "ecosystem": eco_info,

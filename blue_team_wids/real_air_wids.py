@@ -504,7 +504,10 @@ class RealAirWidsMonitor:
         self.running = False
 
     def _on_detection(self, ble_dev: BLEDevice, adv: AdvertisementData) -> None:
-        dissected = dissect_advertisement(ble_dev.address, ble_dev.name, adv)
+        try:
+            dissected = dissect_advertisement(ble_dev.address, ble_dev.name, adv)
+        except Exception:
+            return
         self.ingest_dissected(dissected)
 
     def _prune(self, now: float) -> None:

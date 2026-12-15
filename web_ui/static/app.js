@@ -10,6 +10,7 @@ let currentSessionSource = "empty";
 let currentWidsSnapshot = null;
 let pendingWrite = null;
 let websocketToken = null;
+let liveScanRunning = false;
 
 const el = (id) => document.getElementById(id);
 
@@ -504,6 +505,20 @@ function filterScannedDevices() {
       .toLowerCase();
     return hay.includes(query);
   });
+}
+
+function applyScanState(scan) {
+  if (!scan) return;
+  liveScanRunning = Boolean(scan.running);
+  const startBtn = el("btn-scan");
+  const stopBtn = el("btn-scan-stop");
+  if (startBtn) {
+    startBtn.disabled = liveScanRunning;
+    startBtn.textContent = liveScanRunning ? "Đang quét liên tục..." : "Bắt đầu quét BLE";
+    startBtn.classList.toggle("is-loading", liveScanRunning);
+  }
+  if (stopBtn) stopBtn.disabled = !liveScanRunning;
+  if (el("scan-mode")) el("scan-mode").disabled = liveScanRunning;
 }
 
 function renderScannedList() {
@@ -1927,6 +1942,7 @@ async function init() {
         }
         renderSnapshotDropdowns(st.snapshots);
         renderReplaySessionsDropdown(st.recorded_sessions);
+        applyScanState(st.scan || { running: false });
         renderWidsSnapshot(st.wids);
         updateHeaderStatus(st);
         const sid = String(st.session?.session_id || "").slice(0, 8);
@@ -1955,11 +1971,13 @@ async function init() {
     setBusy(btn, true, "Đang nạp...");
     setBanner("scan-banner", "Đang nạp Demo: dữ liệu quét, kết quả GATT và WIDS giả lập...");
     try {
+      if (liveScanRunning) await apiPost("/api/scan/stop");
       const res = await apiPost("/api/demo/load");
       const st = res.status;
       currentSessionSource = st.session_source || "demo";
       scannedDevices = st.devices || [];
       renderScannedList();
+      applyScanState(st.scan || { running: false });
       if (scannedDevices.length > 0) selectDissectDevice(scannedDevices[0].address);
       if (st.inspected && st.inspected.address) {
         renderGattReport(st.inspected, st.gatt_session);
@@ -1981,11 +1999,13 @@ async function init() {
     if (!file) return;
     try {
       const parsed = JSON.parse(await file.text());
+      if (liveScanRunning) await apiPost("/api/scan/stop");
       const res = await apiPost("/api/import/json", { payload: parsed });
       const st = res.status;
       currentSessionSource = st.session_source || "import";
       scannedDevices = st.devices || [];
       renderScannedList();
+      applyScanState(st.scan || { running: false });
       if (scannedDevices.length > 0) selectDissectDevice(scannedDevices[0].address);
       if (st.inspected && st.inspected.address) {
         renderGattReport(st.inspected, st.gatt_session);
@@ -2000,15 +2020,13 @@ async function init() {
   };
 
   el("btn-scan").onclick = async () => {
-    const btn = el("btn-scan");
-    setBusy(btn, true, "Đang quét...");
-    const duration = Number(el("scan-duration").value || 5);
     const scanningMode = el("scan-mode").value || "active";
-    setWorkflowStep("Bước 1 - Đang quét Advertisement BLE");
-    setBanner("scan-banner", `Đang quét Advertisement BLE (${duration}s)...`);
+    const modeLabel = scanningMode === "active" ? "chủ động" : "thụ động";
+    setWorkflowStep("Bước 1 - Đang quét Advertisement BLE liên tục");
+    setBanner("scan-banner", `Đang khởi động quét BLE liên tục (${modeLabel})...`);
     try {
       const previousSource = currentSessionSource;
-      const res = await apiPost("/api/scan", { duration, scanning_mode: scanningMode });
+      const res = await apiPost("/api/scan/start", { scanning_mode: scanningMode });
       currentSessionSource = "live";
       if (previousSource === "demo" || previousSource === "import") {
         if (!currentGattSession?.connected) {
@@ -2018,22 +2036,42 @@ async function init() {
         widsAdvHistory.fill(0);
         widsAttHistory.fill(0);
       }
+      applyScanState(res.scan || { running: true, scanning_mode: scanningMode });
       scannedDevices = res.devices || [];
       renderScannedList();
       if (scannedDevices.length > 0) {
         selectDissectDevice(scannedDevices[0].address);
       }
-      const connCount = res.connectable_count ?? scannedDevices.filter((d) => d.raw_adv?.is_connectable === true).length;
       setBanner(
         "scan-banner",
-        `Bắt được ${res.count} thiết bị BLE: ${connCount} thiết bị kết nối GATT được, ${res.count - connCount} Beacon chỉ phát 1 chiều.`
+        `Đang quét BLE liên tục (${modeLabel}). Thiết bị sẽ tự cập nhật theo thời gian thực, bấm "Dừng quét" để kết thúc.`
       );
     } catch (err) {
+      applyScanState({ running: false });
       setBanner("scan-banner", err.message, true);
-    } finally {
-      setBusy(btn, false, "Quét Advertisement BLE");
     }
   };
+
+  if (el("btn-scan-stop")) {
+    el("btn-scan-stop").onclick = async () => {
+      const btn = el("btn-scan-stop");
+      btn.disabled = true;
+      try {
+        const res = await apiPost("/api/scan/stop");
+        applyScanState(res.scan || { running: false });
+        scannedDevices = res.devices || [];
+        renderScannedList();
+        const connCount = res.connectable_count ?? scannedDevices.filter((d) => d.raw_adv?.is_connectable === true).length;
+        setBanner(
+          "scan-banner",
+          `Đã dừng quét BLE liên tục. Phát hiện ${res.count} thiết bị (${connCount} thiết bị kết nối GATT được).`
+        );
+      } catch (err) {
+        btn.disabled = false;
+        setBanner("scan-banner", err.message, true);
+      }
+    };
+  }
 
   if (el("btn-gatt-refresh")) {
     el("btn-gatt-refresh").onclick = async () => {
@@ -2285,6 +2323,7 @@ async function init() {
   const initial = await fetch("/api/status").then((r) => r.json());
   websocketToken = initial.websocket_token || null;
   updateHeaderStatus(initial);
+  applyScanState(initial.scan || { running: false });
   scannedDevices = initial.devices || [];
   renderScannedList();
   renderSnapshotDropdowns(initial.snapshots);
@@ -2307,6 +2346,21 @@ async function init() {
     ws.onmessage = (evt) => {
       const msg = JSON.parse(evt.data);
       updateHeaderStatus(msg);
+      if (msg.scan) {
+        const wasRunning = liveScanRunning;
+        applyScanState(msg.scan);
+        if (msg.scan.running && msg.session_source === "live" && Array.isArray(msg.devices)) {
+          scannedDevices = msg.devices;
+          renderScannedList();
+          setBanner(
+            "scan-banner",
+            `Đang quét BLE liên tục (${msg.scan.scanning_mode === "active" ? "chủ động" : "thụ động"}). Đã phát hiện ${msg.scan.device_count} thiết bị.`
+          );
+        } else if (wasRunning && !msg.scan.running && Array.isArray(msg.devices)) {
+          scannedDevices = msg.devices;
+          renderScannedList();
+        }
+      }
       if (msg.gatt_session) {
         const wasConn = Boolean(currentGattSession?.connected);
         const nowConn = Boolean(msg.gatt_session.connected);

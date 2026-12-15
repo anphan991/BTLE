@@ -13,12 +13,16 @@ from typing import Any, Literal
 from urllib.parse import urlparse, urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from bleak import BleakScanner
 from bleak.backends.device import BLEDevice
+from bleak.backends.scanner import AdvertisementData
+from bleak.exc import BleakBluetoothNotAvailableError, BleakError
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from ble_core.adv_dissector import dissect_advertisement
 from ble_core.audit import AuditTrail
 from ble_core.capture_forensics import verify_capture_file
 from ble_core.exporters import format_enum_markdown, format_scan_markdown
@@ -68,6 +72,7 @@ from reports.generator import render_security_report, save_security_report
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 FIXTURES_DIR = BASE_DIR.parent / "fixtures"
+MAX_LIVE_SCAN_DEVICES = 1000
 
 
 class _RequestModel(BaseModel):
@@ -76,6 +81,10 @@ class _RequestModel(BaseModel):
 
 class ScanRequest(_RequestModel):
     duration: float = Field(4.0, ge=1.0, le=15.0)
+    scanning_mode: Literal["active", "passive"] = "active"
+
+
+class ScanStartRequest(_RequestModel):
     scanning_mode: Literal["active", "passive"] = "active"
 
 
@@ -294,6 +303,14 @@ class RealBleOrchestrator:
         self._scan_lock = asyncio.Lock()
         self.scanned_devices: list[dict[str, Any]] = []
         self._ble_device_cache: dict[str, BLEDevice] = {}
+        self._live_scanner: BleakScanner | None = None
+        self._live_scan_mode: Literal["active", "passive"] = "active"
+        self._live_scan_started_at: float | None = None
+        self._live_scan_devices: dict[str, dict[str, Any]] = {}
+        self._live_scan_last_seen: dict[str, float] = {}
+        self._live_scan_raw_events = 0
+        self._live_scan_dissect_errors = 0
+        self._live_scan_last_event_at: float | None = None
         self.watched_address: str | None = None
         self.session_source = "empty"
         self.audit = AuditTrail(root_dir=audit_dir)
@@ -312,13 +329,276 @@ class RealBleOrchestrator:
     async def stop(self) -> None:
         self._scope_tokens.clear()
         self.air_wids.stop_recording()
+        await self.stop_live_scan()
         await self.air_wids.stop()
         await self.gatt_session.disconnect()
+
+    @staticmethod
+    def _fallback_live_dissection(
+        address: str, local_name: str | None, adv: AdvertisementData
+    ) -> dict[str, Any]:
+        raw_rssi = getattr(adv, "rssi", None)
+        try:
+            rssi = int(raw_rssi) if raw_rssi is not None else -127
+        except (TypeError, ValueError):
+            rssi = -127
+        raw_tx_power = getattr(adv, "tx_power", None)
+        try:
+            tx_power = int(raw_tx_power) if raw_tx_power is not None else None
+        except (TypeError, ValueError):
+            tx_power = None
+        adv_name = getattr(adv, "local_name", None)
+        name = str(adv_name or local_name or "").strip() or "<Unnamed BLE Device>"
+        service_uuids = [str(u) for u in (getattr(adv, "service_uuids", None) or [])]
+        return {
+            "address": address,
+            "name": name,
+            "rssi": rssi,
+            "vendor": "Unknown",
+            "company_ids": [],
+            "manufacturer_hex": "",
+            "service_uuids_raw": service_uuids,
+            "service_uuids": service_uuids,
+            "service_data": [],
+            "tx_power": tx_power,
+            "address_info": {
+                "address_type": "Unknown",
+                "winrt_type": "UNSPECIFIED",
+                "msb_hint": "Unknown",
+                "is_static_identity": False,
+                "rotates": False,
+                "privacy_note": "Dissection failed; raw address retained.",
+            },
+            "raw_adv": {
+                "adv_type": "UNKNOWN",
+                "is_connectable": None,
+                "winrt_address_type": None,
+                "flags_byte": None,
+                "flags_hex": None,
+                "flags_decoded": [],
+                "raw_sections": [],
+                "raw_payload_bytes": 0,
+            },
+            "ecosystem": {
+                "frames": [],
+                "ibeacon": None,
+                "measured_power_1m": None,
+                "is_tracker": False,
+                "has_ota": False,
+                "has_hid": False,
+                "category": "Generic BLE",
+                "risk_tags": [],
+            },
+            "proximity": {
+                "rssi_dbm": rssi,
+                "tx_power_dbm": tx_power,
+                "path_loss_db": None,
+                "estimated_distance_m": None,
+                "distance_calibrated": False,
+                "proximity_zone": "Unknown",
+            },
+            "privacy": {"score": 0, "level": "LOW", "reasons": []},
+            "fingerprint_key": None,
+            "dissect_error": True,
+        }
+
+    def _on_live_scan_detection(
+        self, ble_dev: BLEDevice, adv: AdvertisementData
+    ) -> None:
+        address = str(ble_dev.address)
+        key = address.upper()
+        now = time.time()
+        self._live_scan_raw_events += 1
+        self._live_scan_last_event_at = now
+        try:
+            dissected = dissect_advertisement(address, ble_dev.name, adv)
+        except Exception:
+            self._live_scan_dissect_errors += 1
+            dissected = self._fallback_live_dissection(address, ble_dev.name, adv)
+        if key not in self._live_scan_devices and len(self._live_scan_devices) >= MAX_LIVE_SCAN_DEVICES:
+            oldest = min(
+                self._live_scan_devices,
+                key=lambda item: self._live_scan_last_seen.get(item, 0.0),
+            )
+            self._live_scan_devices.pop(oldest, None)
+            self._live_scan_last_seen.pop(oldest, None)
+            self._ble_device_cache.pop(oldest, None)
+        self._live_scan_devices[key] = dissected
+        self._live_scan_last_seen[key] = now
+        self._ble_device_cache[key] = ble_dev
+
+    def _sync_live_scan_results(self) -> None:
+        if self._live_scanner is None or self.session_source != "live":
+            return
+        devices = sorted(
+            self._live_scan_devices.values(),
+            key=lambda item: item.get("rssi", -999),
+            reverse=True,
+        )
+        self.scanned_devices = devices
+        self.last_scan["device_count"] = len(devices)
+        self.last_scan["connectable_count"] = sum(
+            1 for d in devices if (d.get("raw_adv") or {}).get("is_connectable") is True
+        )
+
+    def get_scan_state(self) -> dict[str, Any]:
+        if self._live_scanner is not None and self.session_source == "live":
+            self._sync_live_scan_results()
+        running = self._live_scanner is not None
+        devices = list(self._live_scan_devices.values()) if running else self.scanned_devices
+        return {
+            "running": running,
+            "scanning_mode": self._live_scan_mode,
+            "started_at": self._live_scan_started_at,
+            "device_count": len(devices),
+            "connectable_count": sum(
+                1 for d in devices if (d.get("raw_adv") or {}).get("is_connectable") is True
+            ),
+            "raw_event_count": self._live_scan_raw_events,
+            "dissect_error_count": self._live_scan_dissect_errors,
+            "last_event_at": self._live_scan_last_event_at,
+        }
+
+    def get_live_scan_result(self) -> dict[str, Any]:
+        self._sync_live_scan_results()
+        devices = self.scanned_devices
+        return {
+            "devices": devices,
+            "count": len(devices),
+            "connectable_count": sum(
+                1 for d in devices if (d.get("raw_adv") or {}).get("is_connectable") is True
+            ),
+            "scan": self.get_scan_state(),
+        }
+
+    async def start_live_scan(
+        self, scanning_mode: Literal["active", "passive"] = "active"
+    ) -> dict[str, Any]:
+        async with self._scan_lock:
+            if self._live_scanner is not None:
+                return self.get_live_scan_result()
+            if self.air_wids.running:
+                raise BluetoothUnavailableError(
+                    "Air WIDS đang sử dụng adapter Bluetooth. Hãy dừng WIDS trước khi quét thiết bị BLE."
+                )
+            previous_devices = self.scanned_devices
+            previous_cache = self._ble_device_cache
+            previous_last_scan = dict(self.last_scan)
+            previous_source = self.session_source
+            started_at = time.time()
+            self._live_scan_devices = {}
+            self._live_scan_last_seen = {}
+            self._live_scan_raw_events = 0
+            self._live_scan_dissect_errors = 0
+            self._live_scan_last_event_at = None
+            self._ble_device_cache = {}
+            self._live_scan_mode = scanning_mode
+            self.last_scan = {
+                **self.last_scan,
+                "status": "scanning",
+                "duration_s": None,
+                "started_at": started_at,
+                "completed_at": None,
+                "error": None,
+                "device_count": 0,
+                "connectable_count": 0,
+                "scanning_mode": scanning_mode,
+            }
+            scanner = BleakScanner(
+                detection_callback=self._on_live_scan_detection,
+                scanning_mode=scanning_mode,
+            )
+            try:
+                await scanner.start()
+            except BleakBluetoothNotAvailableError as exc:
+                message = (
+                    "Bluetooth trên Windows đang tắt hoặc chưa sẵn sàng. "
+                    "Bật Bluetooth trong Windows Settings rồi thử lại."
+                )
+                self._live_scan_devices = {}
+                self._live_scan_last_seen = {}
+                self._ble_device_cache = previous_cache
+                self.scanned_devices = previous_devices
+                self.last_scan = {
+                    **previous_last_scan,
+                    "status": "error",
+                    "completed_at": time.time(),
+                    "error": message,
+                }
+                raise BluetoothUnavailableError(message) from exc
+            except (BleakError, OSError) as exc:
+                message = "Không thể bắt đầu quét BLE liên tục. Kiểm tra adapter và thử lại."
+                self._live_scan_devices = {}
+                self._live_scan_last_seen = {}
+                self._ble_device_cache = previous_cache
+                self.scanned_devices = previous_devices
+                self.last_scan = {
+                    **previous_last_scan,
+                    "status": "error",
+                    "completed_at": time.time(),
+                    "error": message,
+                }
+                raise BluetoothUnavailableError(message) from exc
+            self._live_scanner = scanner
+            self._live_scan_started_at = started_at
+            self.scanned_devices = []
+            self.session_source = "live"
+            self.audit.set_source(self.session_source)
+            if previous_source in {"demo", "import"}:
+                if not self.gatt_session.connected:
+                    self.gatt_session.address = ""
+                    self.gatt_session.name = ""
+                    self.gatt_session.last_error = None
+                    self.gatt_session.last_report = {}
+                if not self.air_wids.running:
+                    self.air_wids.reset()
+            return self.get_live_scan_result()
+
+    async def _stop_live_scan_locked(self) -> dict[str, Any]:
+        scanner = self._live_scanner
+        if scanner is None:
+            return self.get_live_scan_result()
+        try:
+            await scanner.stop()
+        except Exception:
+            pass
+        self._live_scanner = None
+        started = self._live_scan_started_at
+        now = time.time()
+        self._live_scan_started_at = None
+        if self.session_source == "live":
+            self.scanned_devices = sorted(
+                self._live_scan_devices.values(),
+                key=lambda item: item.get("rssi", -999),
+                reverse=True,
+            )
+            self.last_scan["device_count"] = len(self.scanned_devices)
+            self.last_scan["connectable_count"] = sum(
+                1
+                for d in self.scanned_devices
+                if (d.get("raw_adv") or {}).get("is_connectable") is True
+            )
+        self._live_scan_devices = {}
+        self._live_scan_last_seen = {}
+        self.last_scan = {
+            **self.last_scan,
+            "status": "success",
+            "duration_s": round(now - started, 3) if started is not None else None,
+            "completed_at": now,
+            "error": None,
+        }
+        return self.get_live_scan_result()
+
+    async def stop_live_scan(self) -> dict[str, Any]:
+        async with self._scan_lock:
+            return await self._stop_live_scan_locked()
 
     async def run_scan(
         self, duration: float, scanning_mode: Literal["active", "passive"]
     ) -> dict[str, Any]:
         async with self._scan_lock:
+            if self._live_scanner is not None:
+                await self._stop_live_scan_locked()
             started = time.perf_counter()
             started_at = time.time()
             bounded_duration = max(1.0, min(duration, 15.0))
@@ -441,6 +721,7 @@ class RealBleOrchestrator:
     async def reset_session(self) -> dict[str, Any]:
         """Disconnect active GATT/WIDS, clear cached data, and start a fresh audit session."""
         self._scope_tokens.clear()
+        await self.stop_live_scan()
         await self.gatt_session.disconnect()
         self.gatt_session.address = ""
         self.gatt_session.name = ""
@@ -601,6 +882,8 @@ class RealBleOrchestrator:
         return {"demo": True, "status": self.get_status()}
 
     def get_status(self) -> dict[str, Any]:
+        self._sync_live_scan_results()
+        scan_state = self.get_scan_state()
         return {
             "hardware": {
                 "mode": "LAPTOP_BUILTIN_BLUETOOTH",
@@ -610,6 +893,7 @@ class RealBleOrchestrator:
                 "gatt_connected": self.gatt_session.get_state()["connected"],
                 "wids_error": self.air_wids.last_error,
             },
+            "scan": scan_state,
             "devices": self.scanned_devices,
             "inspected": self.gatt_session.last_report,
             "gatt_session": self.gatt_session.get_state(),
@@ -859,6 +1143,55 @@ async def api_scan(payload: ScanRequest | None = None) -> dict[str, Any]:
     except Exception as exc:
         orch.audit.log("scan", success=False, target="ble_adapter", details={"error": str(exc)})
         raise HTTPException(status_code=502, detail="BLE scan failed. Kiểm tra adapter và thử lại.") from exc
+
+
+@app.post("/api/scan/start")
+async def api_scan_start(payload: ScanStartRequest | None = None) -> dict[str, Any]:
+    req = payload or ScanStartRequest()
+    orch: RealBleOrchestrator = app.state.orch
+    try:
+        result = await orch.start_live_scan(req.scanning_mode)
+        orch.audit.log(
+            "scan_start",
+            target="ble_adapter",
+            details={
+                "scanning_mode": req.scanning_mode,
+                "streaming": True,
+                "device_count": result["count"],
+            },
+        )
+        return result
+    except BluetoothUnavailableError as exc:
+        orch.audit.log(
+            "scan_start",
+            success=False,
+            target="ble_adapter",
+            details={"error": str(exc), "scanning_mode": req.scanning_mode},
+        )
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        orch.audit.log(
+            "scan_start",
+            success=False,
+            target="ble_adapter",
+            details={"error": str(exc), "scanning_mode": req.scanning_mode},
+        )
+        raise HTTPException(status_code=502, detail="BLE scan failed. Kiểm tra adapter và thử lại.") from exc
+
+
+@app.post("/api/scan/stop")
+async def api_scan_stop() -> dict[str, Any]:
+    orch: RealBleOrchestrator = app.state.orch
+    result = await orch.stop_live_scan()
+    orch.audit.log(
+        "scan_stop",
+        target="ble_adapter",
+        details={
+            "scanning_mode": result["scan"]["scanning_mode"],
+            "device_count": result["count"],
+        },
+    )
+    return result
 
 
 @app.post("/api/import/json")
@@ -1298,6 +1631,10 @@ async def api_gatt_clear_notifications() -> dict[str, Any]:
 @app.post("/api/wids/start")
 async def api_wids_start() -> dict[str, Any]:
     orch: RealBleOrchestrator = app.state.orch
+    if orch.get_scan_state()["running"]:
+        message = "Đang quét BLE liên tục trên adapter. Hãy dừng quét trước khi bật WIDS."
+        orch.audit.log("wids_start", success=False, target="ble_air", details={"error": message})
+        raise HTTPException(status_code=409, detail=message)
     try:
         await asyncio.wait_for(orch.air_wids.start(), timeout=8.0)
         result = orch.air_wids.get_snapshot(watch_address=orch.watched_address)
@@ -1812,6 +2149,8 @@ async def ws_live(websocket: WebSocket) -> None:
             await websocket.send_json(
                 {
                     "hardware": _hardware_status(orch),
+                    "scan": orch.get_scan_state(),
+                    "devices": orch.scanned_devices,
                     "gatt_session": orch.gatt_session.get_state(),
                     "wids": orch.air_wids.get_snapshot(watch_address=orch.watched_address),
                     "session_source": orch.session_source,
