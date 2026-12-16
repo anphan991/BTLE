@@ -16,4 +16,5 @@
 Raw RF capture, PCAP link-layer, Active MITM, RF packet injection, firmware flashing,
 macOS, Linux hardware backend và thiết bị BLE không thuộc quyền kiểm tra không
 được xem là mục tiêu hỗ trợ của release hiện tại. Packet Injection Lab Simulator
-chỉ tạo dữ liệu synthetic trong WIDS local.
+(6 kịch bản: `flood`, `hid`, `ota`, `tracker`, `dos`, `custom`) chỉ tạo dữ liệu
+synthetic trong WIDS local.

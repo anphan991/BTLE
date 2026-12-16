@@ -1,129 +1,64 @@
-# ĐỀ TÀI: NGHIÊN CỨU VÀ PHÁT TRIỂN CÔNG CỤ KIỂM THỬ BẢO MẬT BTLE TÍCH HỢP CLI, WEB UI, AIR WIDS VÀ MCP SERVER
+# ĐỀ CƯƠNG BÁO CÁO ĐỒ ÁN: TÌM HIỂU, CÀI ĐẶT VÀ MINH HỌA CÔNG CỤ BTLE TRONG AN TOÀN MẠNG KHÔNG DÂY
 
-> Tài liệu này tổng hợp đầy đủ 4 phần nội dung báo cáo theo đặc tả dự án, bám sát kiến trúc mã nguồn thực tế chạy trực tiếp trên Laptop (không sử dụng phần cứng ngoại vi như Ubertooth, nRF52840 hay HackRF).
+Tài liệu này tóm tắt cấu trúc báo cáo 7 chương và đặc tả kỹ thuật đồng bộ theo mã nguồn hiện tại của hệ thống, vận hành trực tiếp trên Windows với bộ thu phát Bluetooth tích hợp của máy tính xách tay qua ngăn xếp WinRT và thư viện Bleak.
 
----
+## Mục lục đề cương 7 chương
 
-## CHƯƠNG 1: CƠ SỞ LÝ THUYẾT GIAO THỨC BTLE VÀ AN TOÀN MẠNG KHÔNG DÂY
+### Chương 1: Tổng quan đề tài
+- **1.1. Đặt vấn đề:** Nhu cầu minh họa cơ chế giao thức BLE và đánh giá an toàn mạng không dây ngay trên Windows phổ thông mà không phụ thuộc phần cứng thu phát chuyên dụng.
+- **1.2. Tình hình nghiên cứu:** Tổng hợp các hướng nghiên cứu trong nước và quốc tế về định vị BLE, dấu vân tay thiết bị, lỗ hổng ngăn xếp giao thức (BlueDoor, BLESA, SweynTooth, Ble-Guuide) và hệ thống phát hiện xâm nhập BLE.
+- **1.3. Lý do chọn đề tài:** Tận dụng phần cứng sẵn có trên Windows, tự chủ kiến trúc xử lý kết hợp FastAPI/WebSocket/MCP và gắn kết chặt chẽ giữa minh họa kiểm thử với giám sát phòng thủ.
+- **1.4. Mục tiêu và phạm vi đề tài:**
+  - **1.4.1. Mục tiêu đề tài:** Thu thập, giải mã gói quảng bá; kiểm toán dịch vụ GATT gồm phát hiện lộ lọt, quyền ghi thiếu xác thực và cấu hình mặc định; chạy kiểm thử chịu tải DoS có kiểm soát gắn cảnh báo IDS; vận hành BLE ADV WIDS-Lite, mô phỏng ngoại tuyến và kiểm chứng toàn vẹn nhật ký số qua CLI, Web UI và MCP Server.
+  - **1.4.2. Phạm vi đề tài:** Thực nghiệm trên Windows 10/11 qua WinRT/Bleak và thiết bị thử nghiệm (như LightBlue Virtual Device); phạm vi dừng ở tầng Host trở lên, chưa bao gồm thu gói PHY/Link Layer thô hay tiêm sóng vô tuyến.
 
-### 1.1. Tổng quan giao thức Bluetooth Low Energy (BTLE / BLE)
-Bluetooth Low Energy (từ chuẩn Bluetooth 4.0 trở lên) được thiết kế tối ưu năng lượng cho thiết bị IoT, thiết bị đeo, smartphone và cảm biến. Khác với Bluetooth Classic (`BR/EDR`) truyền luồng liên tục, BLE hoạt động theo mô hình gói ngắn, chu kỳ ngủ sâu và truyền thông hướng sự kiện trên dải tần `2.4 GHz` (40 kênh, gồm 3 kênh quảng bá `37, 38, 39` và 37 kênh dữ liệu `0..36`).
+### Chương 2: Cơ sở lý thuyết
+- **2.1. Tổng quan về công nghệ Bluetooth Low Energy (BTLE / BLE):**
+  - **2.1.1.** Kiến trúc ngăn xếp giao thức BLE (PHY, Link Layer, HCI, L2CAP, ATT, GATT, GAP, SMP).
+  - **2.1.2.** Cấu trúc gói quảng bá (Advertising PDU, kênh 37/38/39, AD Structures) và các loại địa chỉ MAC (Public, Static Random, RPA, NRPA, MAC Randomization).
+  - **2.1.3.** Mô hình dịch vụ GATT (Profile, Service, Characteristic, Descriptor, CCCD `0x2902`, các thuộc tính Read, Write, Write Without Response, Notify, Indicate).
+- **2.2. An toàn mạng không dây BLE và các kỹ thuật tấn công, phòng thủ:**
+  - **2.2.1.** Các lỗ hổng và rủi ro phổ biến trên BLE: Unauthenticated GATT Read/Write, Write Without Response, Unauthenticated Notify trên liên kết chưa mã hóa, Just Works Pairing, Impersonation/Spoofing, Default Settings (`0xFFF0`, `0xFFE0`, DFU/OTA, PIN/tên mặc định), ADV Flood và GATT DoS (`Connection Flooding`, `Write/Read Burst`).
+  - **2.2.2.** Hệ thống phát hiện xâm nhập không dây cho BLE (BLE ADV WIDS-Lite): cửa sổ trượt, lưu lượng quảng bá và mật độ ATT DoS (`att_pps`), Auto-Calibrate Baseline, luật `WHITELIST_NAME_IMPERSONATION`, các luật DoS (`GATT_CONNECTION_FLOOD_DOS`, `GATT_WRITE_FLOOD_DOS`, `GATT_READ_FLOOD_DOS`), và kỹ thuật RPA Handover Correlation (cửa sổ `-3..120` giây, chênh RSSI tối đa `10 dB`).
+  - **2.2.3.** Mô hình hóa mối đe dọa (T1 đến T10) và chuẩn phân loại bằng chứng (`OBSERVED`, `INFERRED_FROM_PROPERTIES`, `VERIFIED`, `IMPORTED_UNVERIFIED`).
+- **2.3. Công nghệ phần mềm và giao thức tích hợp hệ thống:**
+  - **2.3.1.** Giao tiếp phần cứng Bluetooth trên Windows qua WinRT và Bleak (AsyncIO).
+  - **2.3.2.** Kiến trúc Backend FastAPI, RESTful API, WebSocket và chuẩn MCP (`11` công cụ).
+  - **2.3.3.** Tính toàn vẹn nhật ký `.jsonl` với chuỗi băm SHA-256, Manifest File Hashes và đồng bộ hóa truy cập phần cứng bằng khóa bất đồng bộ.
 
-### 1.2. Kiến trúc GAP và GATT
-1. **GAP (Generic Access Profile):**
-   * Quản lý trạng thái quảng bá (**Advertising**), dò tìm (**Scanning**) và thiết lập kết nối.
-   * Phân vai trò: **Peripheral** (thiết bị phát quảng bá như đồng hồ, khóa cửa, cảm biến) và **Central** (máy quét/kết nối như Laptop, Smartphone).
-   * Cấu trúc gói **Advertisement Packet** gồm các trường AD Type chuẩn hóa:
-     * `0x01` **Flags:** Cho biết chế độ phát hiện (`LE Limited/General Discoverable`) và hỗ trợ song song `BR/EDR` hay chỉ BLE.
-     * `0x08/0x09` **Local Name:** Tên hiển thị của thiết bị.
-     * `0x0A` **TX Power Level:** Công suất phát tham chiếu để ước lượng suy hao/khoảng cách theo `RSSI`.
-     * `0x02..0x07` **Service UUIDs:** Danh sách dịch vụ chính công bố trước khi kết nối.
-     * `0xFF` **Manufacturer Specific Data:** Chứa **Vendor ID** 16-bit (như `0x004C` Apple, `0x0006` Microsoft, `0x0059` Nordic, `0x02E5` Espressif) và payload riêng của hãng.
-   * **Cơ chế địa chỉ BLE & MAC Randomization:** Gồm `Public Address` (cố định theo IEEE OUI), `Random Static` (2 bit MSB = `11`), `Resolvable Private Address - RPA` (`01`, xoay vòng chu kỳ ~15 phút bằng khóa `IRK`), và `Non-Resolvable Private Address - NRPA` (`00`).
+### Chương 3: Thiết kế hệ thống
+- **3.1. Phân tích yêu cầu và sơ đồ khối kiến trúc hệ thống:**
+  - **3.1.1.** Phân tích yêu cầu chức năng (CLI Core, Web SOC Dashboard 3 tab, kiểm toán Default Settings, kiểm thử DoS có kiểm soát, 6 kịch bản Lab Simulator, `Phiên mới`, `Làm mới GATT`, kiểm chứng `.jsonl`, Evidence ZIP ẩn danh, 11 công cụ MCP) và phi chức năng.
+  - **3.1.2.** Sơ đồ khối kiến trúc bốn tầng: Hardware/WinRT và Lab Simulator -> Core Engine (`ble_core`, `red_team`, `blue_team_wids`) -> API/WebSocket/MCP (`RealBleOrchestrator`) -> Web Frontend và CLI.
+  - **3.1.3.** Kiến trúc an toàn và ranh giới tin cậy: 5 vùng tin cậy, `validate_target`, One-time Scope Token (`300s`, phân tách theo `mode` `write` và `connection_flood`), allowlist `BTLE_ALLOWED_TARGETS` kèm `--authorized`, kiểm soát Host loopback, `Origin` theo cổng thực tế trên `/ws/live` và đọc an toàn `Content-Length`.
+- **3.2. Thiết kế cấu trúc dữ liệu và định dạng lưu vết:**
+  - **3.2.1.** Chuẩn hóa dữ liệu (`SCHEMA_VERSION = "1.0"`, Device Profile, GATT Tree, Findings, `REAL-GATT-DEFAULT-SETTINGS`, Snapshot Diff, kết quả DoS Probe và `att_pps` trong WIDS snapshot).
+  - **3.2.2.** Định dạng `.jsonl` (`CAPTURE_SCHEMA_VERSION = 1`), `GENESIS_HASH`, chuỗi băm SHA-256, kiểm chứng `VERIFIED` / `FAILED` / `EMPTY` / `LEGACY_UNVERIFIED` và Evidence ZIP (`10` tệp kèm `file_hashes` và `capture_verification.json`).
+- **3.3. Thiết kế các thành phần xử lý lõi:**
+  - **3.3.1.** Bộ giải mã Advertising Dissector (`0xFFF0`, `0xFFE0`, Apple/Google/Microsoft frames, Privacy Score) và Hex Inspector (CRC32, CRC-16/CCITT-FALSE, SUM8, XOR8, Base64, UTF-16LE).
+  - **3.3.2.** Bộ kiểm toán GATT, Default Settings, tính điểm A-F (`compute_security_grade`) và phiên `GattSessionManager` (kết nối lại theo yêu cầu `_ensure_connected_unlocked`, `uncached` refresh, kẹp vòng lặp `connection_flood` `3..25` và `write_flood`/`read_flood` `5..50`).
+  - **3.3.3.** Động cơ WIDS-Lite (`RealAirWidsMonitor`), hiệu chỉnh nền 8 giây, tương quan RPA, Alert Triage và cập nhật `att_pps`.
+- **3.4. Thiết kế giao diện API, WebSocket và máy chủ MCP** (`POST /api/session/reset`, `POST /api/gatt/dos`, `POST /api/gatt/scope/authorize`, `/ws/live`, `11` công cụ MCP).
+- **3.5. Thiết kế giao diện Web Dashboard (`web_ui/static/`):** Header với `Phiên mới`, Tab 1 Quét và phân tích (`Nạp Demo`, `Nạp JSON`), Tab 2 GATT audit (`Làm mới GATT`, `Làm mới dịch vụ`, lọc `Cấu hình mặc định`, bảng kiểm thử DoS, Snapshot Diff), Tab 3 Giám sát BLE (chuỗi `ADV/s` và `ATT DoS/s`, Lab Simulator 6 kịch bản, `Xác minh toàn vẹn`).
 
-2. **GATT (Generic Attribute Profile):**
-   * Định nghĩa mô hình dữ liệu phân cấp sau khi thiết lập kết nối:
-     * **Profile $\rightarrow$ Service $\rightarrow$ Characteristic $\rightarrow$ Descriptor.**
-   * **Service:** Nhóm chức năng logic (VD: `0x180F` Battery Service, `0x180A` Device Information, `0x1812` HID over GATT).
-   * **Characteristic:** Đơn vị dữ liệu cốt lõi kèm tập thuộc tính (**Properties**: `read`, `write`, `write-without-response`, `notify`, `indicate`).
-   * **UUID:** Định danh 16-bit (chuẩn Bluetooth SIG, mở rộng theo base UUID `0000xxxx-0000-1000-8000-00805f9b34fb`) hoặc 128-bit (dịch vụ riêng của nhà sản xuất).
-   * **Handle:** Địa chỉ số nguyên (16-bit hex) đánh chỉ mục trong bảng thuộc tính ATT (`Attribute Table`) trên Peripheral.
+### Chương 4: Xây dựng và thiết lập mô phỏng
+- Môi trường phát triển Python `.venv` trên Windows, kiến trúc mã nguồn, bộ nạp `Nạp Demo` (`0xFFF0` và DoS telemetry giả lập), trình Lab Simulator 6 kịch bản (`flood`, `hid`, `ota`, `tracker`, `dos`, `custom`) với `simulation_only=true`, `transmitted=false`, và định nghĩa `24` bài kiểm thử hồi quy ngoại tuyến cùng Web UI smoke test.
 
-### 1.3. Các lỗ hổng bảo mật BTLE phổ biến ở tầng phần mềm
-1. **Unauthenticated Read / Write (Đọc/Ghi không cần xác thực):**
-   * Nhà sản xuất quên gắn cờ yêu cầu ghép đôi (`Encryption`/`Authentication`) lên Characteristic nhạy cảm. Bất kỳ thiết bị lân cận nào trong tầm phủ sóng BLE đều có thể kết nối trực tiếp để đọc thông tin (PIN, token, serial, metadata) hoặc gửi lệnh `Write` điều khiển thiết bị trái phép.
-2. **Missing Encryption / Plaintext Data (Thiếu mã hóa dữ liệu):**
-   * Dữ liệu trao đổi ở tầng ATT truyền dạng rõ (UTF-8/ASCII cleartext hoặc byte lệnh thô) mà không có lớp mã hóa liên kết hoặc mã hóa tầng ứng dụng, dễ bị đọc trực tiếp hoặc phân tích ngược giao thức.
-3. **Just Works Pairing (Ghép đôi yếu, thiếu bảo vệ MITM):**
-   * Cơ chế ghép đôi không yêu cầu xác nhận mã Passkey/Numeric Comparison (`IO Capability = NoInputNoOutput`), khiến kết nối không xác thực được danh tính đối tác và dễ bị đánh lừa bởi thiết bị giả mạo.
-4. **Rò rỉ quyền riêng tư thụ động (Passive Privacy Leakage):**
-   * Thiết bị bật xoay vòng MAC (`RPA`) nhưng giữ nguyên cấu trúc `Manufacturer Specific Data` hoặc `Service UUIDs`, dẫn đến vẫn có thể bị gom cụm và truy vết xuyên suốt quá trình đổi MAC.
+### Chương 5: Triển khai thực nghiệm và tích hợp phần cứng thực tế
+- Thiết lập Lab với LightBlue Virtual Device trên điện thoại và Bluetooth tích hợp trên laptop Windows; quy trình quét, ghép đôi, làm mới dịch vụ khi bỏ cache WinRT, kiểm chứng ghi không xác thực, chạy DoS Probe có xác nhận, ghi phiên `.jsonl`, xuất báo cáo đa định dạng và xử lý các lỗi vận hành (`use_cached_services`, RPA đổi địa chỉ, ngắt kết nối khi đọc/ghi burst, lỗi `Origin` khi đổi cổng).
 
----
+### Chương 6: Kết quả và đánh giá
+- **6.1. Kết quả kiểm thử ngoại tuyến và mô phỏng:** Kết quả `24/24` bài kiểm thử hồi quy (`scripts/verify_offline.py`), kiểm tra smoke Web UI (`scripts/verify_web_ui.py`), kết quả 6 kịch bản Lab Simulator, phát hiện Default Settings và xác minh chuỗi băm `.jsonl` / Evidence ZIP.
+- **6.2. Kết quả thực nghiệm trên thiết bị thật:** Thực nghiệm giải mã gói quảng bá, kiểm toán GATT trước và sau khi bật bảo vệ, kích hoạt cảnh báo DoS trên Tab 3 đồng bộ từ Tab 2 hoặc CLI, vận hành Auto-Calibrate Baseline và truy vấn qua 11 công cụ MCP.
 
-## CHƯƠNG 2: KHẢO SÁT CÁC CÔNG CỤ HIỆN CÓ VÀ ĐỀ XUẤT GIẢI PHÁP
+### Chương 7: Kết luận và hướng phát triển
+- Tổng kết kết quả đạt được trên nền tảng Windows không cần phần cứng rời và định hướng mở rộng sang sniffer chuyên dụng ở tầng Link Layer khi cần quan sát luồng kết nối giữa hai thiết bị thứ ba.
 
-### 2.1. Khảo sát & So sánh các công cụ hiện có
-
-| Nhóm công cụ | Đại diện tiêu biểu | Ưu điểm | Nhược điểm so với yêu cầu đề tài |
-| :--- | :--- | :--- | :--- |
-| **CLI truyền thống (Linux/BlueZ)** | `gatttool`, `bleah`, `bluetoothctl` | Nhẹ, phổ biến trong tài liệu pentest cũ. | Phụ thuộc ngăn xếp `BlueZ` trên Linux, nhiều công cụ cũ đã ngừng bảo trì (`gatttool`/`bleah`), khó dùng trên Windows, thiếu giao diện trực quan & xuất báo cáo đa định dạng. |
-| **Ứng dụng di động** | `nRF Connect`, `LightBlue` | Trực quan, dễ đọc/ghi GATT từng bước. | Thao tác thủ công trên điện thoại, khó tự động hóa audit hàng loạt, không có WIDS giám sát 2.4 GHz hoặc tích hợp AI Agent. |
-| **Phần cứng chuyên dụng** | `Ubertooth One`, `nRF52840 Sniffer`, `HackRF` | Bắt gói Link Layer/PHY thô giữa 2 thiết bị thứ ba. | Chi phí cao, cần cấu hình driver/firmware phức tạp (**không phù hợp ràng buộc chạy thuần phần mềm trên Laptop**). |
-| **MCP Server mã nguồn mở** | `es617/ble-mcp-server`, `Nitmi/blea` | Cho phép AI Agent (Claude/Cursor) gọi quét & tương tác BLE. | Chủ yếu dừng ở các lệnh cơ bản; thiếu bóc tách sâu Advertisement, chấm điểm Privacy, Web SOC Dashboard và Air WIDS giám sát thời gian thực. |
-
-### 2.2. Giải pháp đề xuất
-Xây dựng hệ thống phần mềm hợp nhất chạy **100% trên card Bluetooth tích hợp của Laptop** (Python + `bleak` qua Windows WinRT):
-1. **Tầng Core & Dissector (`ble_core/`):** Bóc tách sâu Advertisement Packet, phân loại MAC Randomization, chấm điểm Privacy và chuẩn hóa xuất dữ liệu (`table`, `json`, `markdown`).
-2. **Tầng CLI Core (`scripts/real_ble_cli.py`):** Đầy đủ lệnh `scan`, `enum`, `read`, `write`, `monitor` cho tự động hóa kiểm thử và xuất file `.json`/`.md`/`.html`.
-3. **Tầng Web UI & Air WIDS (`web_ui/`, `blue_team_wids/`):** Server **FastAPI + WebSocket** cung cấp Dashboard 3 tab trực quan (Dissector, Interactive GATT Read/Write/Notify, và 2.4 GHz Air WIDS có Auto-Calibrate Baseline & Whitelist), hỗ trợ nạp file JSON từ CLI.
-4. **Tầng MCP Server (`mcp_server/ble_mcp_server.py`):** Đóng gói trực tiếp bằng SDK `mcp` chính thức để Claude Desktop / AI Agent tự động quét, kiểm tra dịch vụ (như Battery Service) và đánh giá rò rỉ dữ liệu bằng ngôn ngữ tự nhiên.
-
----
-
-## CHƯƠNG 3: KIẾN TRÚC VÀ THIẾT KẾ HỆ THỐNG
-
-### 3.1. Sơ đồ kiến trúc tổng thể
+## Sơ đồ kiến trúc bốn tầng (tham chiếu nhanh)
 
 ```text
-+-------------------------------------------------------------------+
-|                   LAPTOP BUILT-IN BLUETOOTH (WinRT)               |
-+---------------------------------+---------------------------------+
-                                  | (Bleak 3.1.0 Async API)
-        +-------------------------+-------------------------+
-        v                         v                         v
-+---------------+       +-------------------+       +---------------+
-|   CLI Core    |       |  FastAPI Web UI   |       |  MCP Server   |
-| real_ble_cli  | ----> |  + WebSocket SOC  |       | (stdio JSON-  |
-| scan/enum/    | .json |  3 Tabs + Reports |       |  RPC Tools)   |
-| read/write    | .md   |  + Air WIDS Live  |       | Claude/Cursor |
-+---------------+       +-------------------+       +---------------+
+Tầng 4: Web Frontend (3 Tab, Nạp Demo, Phiên mới, Làm mới GATT) | CLI Core (real_ble_cli.py)
+Tầng 3: FastAPI REST + WebSocket (/ws/live) + RealBleOrchestrator | MCP Server (11 tools, stdio)
+Tầng 2: Core Engine (ble_core: Dissector, Hex, Schema, Forensics) | red_team (GattSession) | blue_team_wids (WIDS-Lite)
+Tầng 1: Windows WinRT / Bleak (Bluetooth Adapter tích hợp) | Lab Injection Simulator (6 kịch bản offline)
 ```
-
-### 3.2. Mô tả các Module chính
-* `ble_core/adv_dissector.py`: Bóc tách Vendor ID, Flags, Raw WinRT AD Sections, giải mã chữ ký Apple Continuity/FindMy/iBeacon, Google Eddystone/Fast Pair, Microsoft Swift Pair/CDP, ước lượng suy hao đường truyền (`TX Power - RSSI`) và tính `Privacy Exposure Score (0-100)`.
-* `ble_core/exporters.py`: Xuất kết quả Scan/Enum sang `table`, `json`, `markdown`.
-* `red_team/real_ble_auditor.py` & `red_team/gatt_session.py`: Kết nối an toàn tới thiết bị `CONNECTABLE`, giữ phiên `GattSessionManager`, đọc đa định dạng (`decode_gatt_value`), kiểm tra quyền `Read`/`Write`, đăng ký `Notify/Indicate` thời gian thực và đánh giá lỗ hổng GATT.
-* `blue_team_wids/real_air_wids.py`: Giám sát thụ động 2.4 GHz qua `RealAirWidsMonitor` với 6 luật phát hiện (`REAL_ADV_FLOOD_BURST`, `DEVICE_BEACON_RATE_SPIKE`, `DUPLICATE_NAME_COLLISION`, `WHITELIST_VENDOR_MISMATCH`, `BASELINE_UNAUTHORIZED_DEVICE`, `ROGUE_TRACKER_PERSISTENCE`), tính năng **Auto-Calibrate Baseline** và **Privacy Fingerprint Correlation**.
-* `web_ui/app.py`: Cung cấp REST API, WebSocket `/ws/live`, import JSON từ CLI (`/api/import/json`), và xuất báo cáo HTML/Markdown/JSON/CSV.
-* `mcp_server/ble_mcp_server.py`: Cung cấp 6 MCP tools (`ble_scan_devices`, `ble_dissect_device`, `ble_enumerate_gatt`, `ble_read_characteristic`, `ble_write_characteristic`, `ble_audit_markdown_report`) kèm cấu hình mẫu `claude_desktop_config.json.example`.
-
----
-
-## CHƯƠNG 4: KỊCH BẢN THỰC NGHIỆM VÀ ĐÁNH GIÁ
-
-> **Lưu ý an toàn:** Mọi kịch bản `read`/`write` chủ động chỉ thực hiện trên thiết bị do sinh viên sở hữu hoặc thiết bị lab ảo hóa trên điện thoại (như app **nRF Connect**).
-
-### Kịch bản 1: Trinh sát (Recon), Bóc tách gói tin và Đồng bộ CLI $\rightarrow$ Web UI
-1. Chạy CLI quét thiết bị xung quanh và xuất ra JSON:
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\real_ble_cli.py scan --duration 5 -f json -o data\scan_result.json
-   ```
-2. Khởi động Web UI (`uvicorn web_ui.app:app --host 127.0.0.1 --port 8000`), mở `http://127.0.0.1:8000`.
-3. Ở Tab **1. Scanner & Packet Dissector**, bấm **Import CLI JSON** chọn `data\scan_result.json` (hoặc bấm trực tiếp **Scan 2.4 GHz Air**).
-4. Quan sát: Tool phân biệt rõ thiết bị **`CONNECTABLE`** (mở cổng GATT) với **`BEACON ONLY`** (`NON_CONNECTABLE_UNDIRECTED`), hiển thị Address Type (`Public`/`Random Static`/`RPA`), Vendor ID, TX Power/RSSI và Raw AD Sections.
-
-### Kịch bản 2: Liệt kê GATT (Enumeration) & Kiểm tra rò rỉ thông tin
-1. Mở app **nRF Connect for Mobile** trên điện thoại (hoặc chọn thiết bị IoT/Mac/đồng hồ có nhãn `CONNECTABLE`), bật **Advertiser + GATT Server** có sẵn `Battery Service (0x180F)` và `Device Information (0x180A)`.
-2. Trên CLI:
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\real_ble_cli.py enum -m <MAC_THIET_BI> -f markdown -o data\enum_result.md
-   ```
-   Hoặc bấm **Inspect GATT** trực tiếp trên Web UI để chuyển sang Tab **2. Interactive GATT & Audit**.
-3. Kết quả: Hệ thống liệt kê toàn bộ Services, Characteristics, Handles, Properties, giá trị `Battery Level (%)` đọc được mà không cần ghép đôi, và gắn cảnh báo tương ứng trong mục **Security & Privacy Findings**.
-
-### Kịch bản 3: Kiểm chứng lỗ hổng Unauthenticated Write (Ghi không xác thực)
-1. Trên thiết bị IoT thử nghiệm (hoặc GATT Server giả lập bóng đèn BLE trên nRF Connect), tạo Characteristic cho phép `Write` không bật yêu cầu ghép đôi.
-2. Trên Web UI Tab 2, lọc **`Writable (Auth Probe)`**, nhập giá trị thử (VD: `ON` chế độ UTF-8 hoặc `01 ff` chế độ Hex) và bấm **Write Test**; hoặc chạy qua CLI:
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\real_ble_cli.py write -m <MAC_THIET_BI> -u <CHAR_UUID> -d "ON" --encoding utf8
-   ```
-3. Kết quả đối chứng:
-   * Nếu thiết bị thiếu bảo vệ: trả về `ALLOWED_UNAUTHENTICATED_WRITE` $\rightarrow$ chứng minh kẻ tấn công trong vùng phủ sóng có thể gửi lệnh điều khiển không cần xác thực.
-   * Nếu thiết bị có bảo vệ đúng chuẩn: hệ điều hành trả về `PROTECTED (Insufficient Authentication / Encryption)`.
-
-### Kịch bản 4: Tích hợp AI Agent qua MCP Server & Hiệu chỉnh Baseline Air WIDS
-1. Sao chép nội dung `claude_desktop_config.json.example` vào cấu hình Claude Desktop và khởi động lại Claude Desktop.
-2. Nhập câu lệnh tự nhiên cho AI Agent:
-   > *"Hãy dùng tool `ble_scan_devices` quét thiết bị BLE gần tôi (lọc thiết bị connectable), sau đó dùng `ble_enumerate_gatt` kiểm tra dịch vụ Pin và cho tôi biết thiết bị có bị lộ dữ liệu hay mở quyền ghi không cần xác thực không."*
-3. Song song đó, mở Tab **3. 2.4 GHz Air WIDS & Privacy Radar**: bấm **Start Air WIDS**, sau đó bấm **Auto-Calibrate (8s)** để công cụ đo lưu lượng nền thực tế của phòng (tránh báo giả `REAL_ADV_FLOOD_BURST` ở môi trường đông thiết bị), quan sát nhóm **`MAC Rotation / Privacy Fingerprint Correlation`** và xuất báo cáo tổng hợp qua nút **HTML / Markdown / JSON / CSV**.

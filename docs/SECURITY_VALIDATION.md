@@ -4,7 +4,7 @@
 
 | Lớp | Phạm vi | Trạng thái |
 | :--- | :--- | :--- |
-| Unit và regression | schema, normalization, dissector, exporters, WIDS, GATT event log | Đã triển khai |
+| Unit và regression | 24 offline tests: schema, normalization, dissector, exporters, WIDS, Default Settings, DoS/IDS, session reset, GATT event log | Đã triển khai |
 | Golden fixture | scan và GATT summary từ fixture cố định | Đã triển khai |
 | API boundary | request size, UUID, target, filename, threshold và write authorization | Đã triển khai |
 | Capture forensics | schema, sequence, SHA-256 chain, file hash trong Evidence ZIP | Đã triển khai |
@@ -50,16 +50,37 @@ người nhận kiểm tra lại từng file.
 
 Mỗi finding quan trọng phải có `evidence`, `confidence`, `verification`, `impact`
 và `remediation`. Việc có quyền `write` trên characteristic không tự động được
-trình bày là unauthenticated write nếu chưa có thao tác kiểm chứng.
+trình bày là unauthenticated write nếu chưa có thao tác kiểm chứng. Riêng
+`REAL-GATT-DEFAULT-SETTINGS` chỉ gán `VERIFIED` nếu đọc được giá trị PIN/mật
+khẩu mặc định trên liên kết chưa ghép đôi hoặc chưa mã hóa; trường hợp chỉ thấy
+tên thiết bị mặc định gắn `OBSERVED`, còn trường hợp thấy dịch vụ cấu hình/OTA
+mở `Write` (`0xFFF0`, `0xFFE0`, UART/DFU, `0x2A00`) trên liên kết chưa mã hóa
+gắn `INFERRED_FROM_PROPERTIES`.
 
 ## Permission boundary
 
-- Read, Subscribe, Pairing và Disconnect yêu cầu GATT session đang kết nối.
-- Write bị khóa mặc định ở Web UI, CLI và MCP nếu thiếu xác nhận scope.
-- Web UI cấp scope token dùng một lần cho đúng target GATT đang kết nối. CLI và
-  MCP yêu cầu `BTLE_ALLOWED_TARGETS` cùng xác nhận `authorized`.
+- Read, Subscribe, Pairing, Write, Read Burst và Write Burst hỗ trợ tự động kết
+  nối lại theo yêu cầu (`_ensure_connected_unlocked`) nếu target đã được kiểm
+  toán trong phiên `live` và kết nối trước đó vừa ngắt; Subscribe và Pairing vẫn
+  yêu cầu phiên GATT đang kết nối.
+- Write và kiểm thử DoS bị khóa mặc định nếu thiếu xác nhận scope:
+  - Web UI cấp scope token dùng một lần (hiệu lực 300 giây, đối chiếu bằng
+    `secrets.compare_digest` và gắn đúng `mode`: `write` dùng cho một lần `write`,
+    `write_flood` hoặc `read_flood`; `connection_flood` cấp riêng cho target
+    đang quét hoặc đã audit ở phiên `live`).
+  - CLI (`write`, `dos`) và MCP (`ble_write_characteristic`) yêu cầu biến môi
+    trường `BTLE_ALLOWED_TARGETS` kèm xác nhận phạm vi; MCP Server giữ nguyên
+    11 tools và không mở công cụ DoS.
+- Nút `Phiên mới` (`POST /api/session/reset`) hủy toàn bộ scope token, ngắt kết
+  nối GATT, dừng ghi/dừng WIDS và xóa dữ liệu phiên cũ.
+- Tùy chọn `Làm mới dịch vụ` (`uncached=True`) tách riêng khỏi kết nối mặc định
+  để tránh lỗi treo bộ nhớ đệm WinRT trên thiết bị thật.
 - Write payload bị giới hạn 512 bytes và không chấp nhận payload rỗng.
-- Rate-limit probe giới hạn 1 đến 100 lần thử.
+- Giới hạn kiểm thử chịu tải/DoS: `probe_connection_flood` kẹp `3..25` chu kỳ
+  (API `/api/gatt/dos` nhận `3..50`), `probe_read_rate_limit` và
+  `probe_write_burst` kẹp `5..50` lần trong `GattSessionManager`, và endpoint
+  `/api/gatt/rate-limit` nhận tham số `count` trong khoảng `1..100` trước khi
+  kẹp xuống ngưỡng an toàn của session manager.
 - Replay chỉ nhận basename `.jsonl` trong thư mục sessions của monitor.
 - Recording bị giới hạn theo số event và kích thước file; audit trail và Evidence
   ZIP cũng có giới hạn để tránh phình bộ nhớ hoặc ổ đĩa.

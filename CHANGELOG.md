@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased (3.0.0 Updates - 2026-12-13)
+
+### Added
+
+- Default Settings exposure check (`REAL-GATT-DEFAULT-SETTINGS`) in `red_team/real_ble_auditor.py`, deducting `-14` per finding (capped at `-28`) in `compute_security_grade`, with vendor hardening guidance and Web UI Tab 2 filter (`Cấu hình mặc định`).
+- Known service signatures `0xFFF0` (`Vendor Default Config / Control`) and `0xFFE0` (`HM-10 / Serial Default UART`) in `ble_core/adv_dissector.py`.
+- Controlled DoS resilience probes (`connection_flood`, `write_flood`, `read_flood`) via `GattSessionManager`, CLI `dos` (`--authorized` + `BTLE_ALLOWED_TARGETS`), and Web API `POST /api/gatt/dos` with synchronized Tab 2 controls.
+- Host DoS IDS telemetry (`RealAirWidsMonitor.ingest_host_dos_telemetry`), raising `GATT_CONNECTION_FLOOD_DOS`, `GATT_WRITE_FLOOD_DOS`, and `GATT_READ_FLOOD_DOS`, tracking `att_pps` (`ATT DoS/s` chart series), and adding a 6th `dos` scenario to the Lab Simulator.
+- Web API `POST /api/session/reset` and header button `Phiên mới`, plus Tab 2 `Làm mới GATT` and `Làm mới dịch vụ` (`uncached`) toggle.
+- Preloaded `0xFFF0` Default Settings sample and synthetic DoS IDS telemetry in `Nạp Demo` (`POST /api/demo/load`).
+- Five additional offline regression tests (`24` total in `tests/test_offline.py`).
+
+### Changed
+
+- Mode-bound one-time scope tokens (`write`, `connection_flood`, `write_flood`, `read_flood`) in `RealBleOrchestrator`, clamping `connection_flood` to `3..25` cycles and `read_flood`/`write_flood` to `5..50` attempts.
+- WinRT connection handling defaults to `uncached=False` in `build_winrt_client_kwargs` (with explicit opt-in refresh), auto-reconnects after audit when `keep_connected=True`, and reconnects on demand (`_ensure_connected_unlocked`) for repeated live reads/writes/bursts.
+
 ## 3.0.0 - 2026-12-12
 
 ### Added

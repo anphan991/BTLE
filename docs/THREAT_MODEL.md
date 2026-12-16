@@ -27,7 +27,7 @@ kiểm toán GATT, giám sát Advertisement WIDS-Lite và xuất evidence. Web U
 
 | ID | Mối đe dọa | Kiểm soát hiện tại | Rủi ro còn lại |
 | :--- | :--- | :--- | :--- |
-| T1 | Tiến trình local gọi API Write ngoài ý muốn | Web UI cấp scope token dùng một lần cho target đang kết nối; CLI/MCP yêu cầu allowlist `BTLE_ALLOWED_TARGETS` và confirmation | Người có toàn quyền trên máy vẫn có thể thay đổi cấu hình local |
+| T1 | Tiến trình local gọi API Write hoặc DoS Probe ngoài ý muốn | Web UI cấp scope token dùng một lần (300 giây, gắn đúng `mode` `write` hoặc `connection_flood`) cho target hợp lệ trong phiên; CLI `write`/`dos` và MCP `write` yêu cầu allowlist `BTLE_ALLOWED_TARGETS` và xác nhận phạm vi; MCP Server giữ 11 tools và không mở DoS Probe | Người có toàn quyền trên máy vẫn có thể thay đổi cấu hình local |
 | T2 | JSON import quá lớn hoặc sai cấu trúc | Giới hạn 2 MB, schema normalization, extra field bị từ chối ở request model | Dữ liệu thiết bị vẫn do người dùng chịu trách nhiệm |
 | T3 | Hex hoặc GATT payload quá lớn | Giới hạn Hex Inspector 1024 bytes, GATT Write 512 bytes | Không thay thế validation trong firmware thiết bị |
 | T4 | Path traversal khi replay hoặc snapshot diff | Chỉ nhận basename, chặn separator, snapshot dùng `Path.name` | Người có quyền ghi thư mục local vẫn có thể thay đổi file |
@@ -40,11 +40,11 @@ kiểm toán GATT, giám sát Advertisement WIDS-Lite và xuất evidence. Web U
 
 ## Quy tắc vận hành
 
-- Chỉ scan, connect, read, write, pair và notify trên thiết bị thuộc quyền kiểm tra.
-- Dùng Virtual Device của LightBlue hoặc development board trong lab.
-- Không coi finding `INFERRED_FROM_PROPERTIES` là bằng chứng đã khai thác.
+- Chỉ scan, connect, read, write, pair, notify và chạy kiểm thử DoS (`connection_flood`, `write_flood`, `read_flood`) trên thiết bị thuộc quyền kiểm tra.
+- Dùng Virtual Device của LightBlue hoặc development board trong lab; giữ giới hạn vòng lặp kiểm thử an toàn (`3..25` chu kỳ cho `connection_flood`, `5..50` lần cho `write_flood`/`read_flood`).
+- Không coi finding `INFERRED_FROM_PROPERTIES` (gồm cả một số chỉ báo `REAL-GATT-DEFAULT-SETTINGS` khi chưa đọc được thông số bí mật mặc định) là bằng chứng đã khai thác.
 - Không đưa raw RF capture, Active MITM, RF packet injection hoặc firmware
-  flashing vào release gate hiện tại. Lab Simulator chỉ tạo dữ liệu synthetic.
+  flashing vào release gate hiện tại. Lab Simulator (6 kịch bản gồm `flood`, `hid`, `ota`, `tracker`, `dos`, `custom`) chỉ tạo dữ liệu synthetic.
 - Khi cần chia sẻ Evidence ZIP, kiểm tra MAC, tên thiết bị, payload và capture
   trước khi gửi ra ngoài.
 
